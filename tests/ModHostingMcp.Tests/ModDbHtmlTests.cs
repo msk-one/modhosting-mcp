@@ -137,4 +137,63 @@ public sealed class ModDbHtmlTests
         Assert.Contains("href=\"#top\"", ModDbHtml.FromMarkdown("[x](#top)"));
         Assert.Contains("src=\"https://e.com/i.png\"", ModDbHtml.FromMarkdown("![i](https://e.com/i.png)"));
     }
+
+    [Fact]
+    public void RawHtmlTags_FindsBlockAndInlineTags()
+    {
+        Assert.Equal(["<h2>", "<p>", "<strong>"], ModDbHtml.RawHtmlTags("<h2>Title</h2>\n<p>Some <strong>bold</strong> text.</p>"));
+        Assert.Equal(["<span>"], ModDbHtml.RawHtmlTags("Plain text with <span>one</span> inline tag."));
+    }
+
+    [Fact]
+    public void RawHtmlTags_IgnoresCodeAutolinksAndPlainText()
+    {
+        Assert.Empty(ModDbHtml.RawHtmlTags("Use `<br>` here.\n\n```\n<p>code</p>\n```\n\nSee <https://example.test> and 3 < 4."));
+    }
+
+    [Fact]
+    public void ImageCount_CountsMarkdownImagesOnly()
+    {
+        Assert.Equal(2, ModDbHtml.ImageCount("![a](https://x.test/a.jpg)\n\nText [link](https://x.test) and ![b](https://x.test/b.png)"));
+        Assert.Equal(0, ModDbHtml.ImageCount("No images, just a [link](https://x.test)."));
+    }
+
+    [Fact]
+    public void TextLines_GivesOneLinePerBlockWithEntitiesDecoded()
+    {
+        var lines = ModDbHtml.TextLines("<h2>Title</h2>\n<p>Fish &amp; chips</p><ul><li>One</li><li>Two   words</li></ul>");
+        Assert.Equal(["Title", "Fish & chips", "One", "Two words"], lines);
+    }
+
+    [Fact]
+    public void SameText_IgnoresMarkupDifferences()
+    {
+        Assert.True(ModDbHtml.SameText("<p>Hello <strong>world</strong></p>", "<p>Hello world</p>\n"));
+        Assert.False(ModDbHtml.SameText("<p>Hello world</p>", "<p>Hello there</p>"));
+    }
+
+    [Fact]
+    public void TextDiff_ListsRemovedAndAddedLinesInOrder()
+    {
+        var diff = TextDiff.Lines(["a", "b", "c"], ["a", "c", "d"]);
+        Assert.False(diff.Equivalent);
+        Assert.Equal(1, diff.LinesRemoved);
+        Assert.Equal(1, diff.LinesAdded);
+        Assert.Equal(["- b", "+ d"], diff.Lines);
+
+        Assert.True(TextDiff.Lines(["same"], ["same"]).Equivalent);
+        var big = TextDiff.Lines([], Enumerable.Range(0, 10).Select(i => i.ToString()).ToList(), maxLines: 3);
+        Assert.True(big.Truncated);
+        Assert.Equal(3, big.Lines.Count);
+        Assert.Equal(10, big.LinesAdded);
+    }
+
+    [Fact]
+    public void ChallengeMessage_SaysWhatToDo()
+    {
+        var message = ModDbChallenge.Message(403, "https://www.moddb.com/mods/x");
+        Assert.Contains("does not bypass CAPTCHA", message);
+        Assert.Contains("cloud and datacenter", message);
+        Assert.Contains("home or office connection", message);
+    }
 }

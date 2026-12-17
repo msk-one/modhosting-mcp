@@ -60,6 +60,12 @@ public sealed record UpdateChangelogRequest
     public string? StagingOutputDir { get; init; }
     /// <summary>Local preview image for the news article (ModDB). Nexus ignores it.</summary>
     public string? PreviewImagePath { get; init; }
+    /// <summary>
+    /// Where ModDB shows the news article: "everywhere" (the default, which includes ModDB's homepage and needs
+    /// 2 or more images in the article) or "linked_pages" (only the pages the article links, such as the mod's
+    /// own page). Nexus ignores it.
+    /// </summary>
+    public string? Release { get; init; }
 }
 
 public sealed record StagedReleaseKit

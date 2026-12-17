@@ -24,6 +24,15 @@ public sealed class ModDbWriteTests : IDisposable
         - Faster loading of the lighting tables on large cells
         """;
 
+    // ModDB refuses a news article released everywhere without 2 or more images.
+    private const string NewsChangelog = Changelog + """
+
+
+        ![Weather preset menu](https://example.test/weather.jpg)
+
+        ![Lighting on a large cell](https://example.test/lighting.jpg)
+        """;
+
     private const string HomeSignedIn = """
         <html><body><div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div></body></html>
         """;
@@ -1151,6 +1160,80 @@ public sealed class ModDbWriteTests : IDisposable
     }
 
     [Fact]
+    public async Task UpdatePage_DryRun_HtmlInTheDescriptionFile_IsRefused()
+    {
+        var fake = new FakeEdit();
+        var html = "<h2>Skyrim Overhaul</h2>\n<p>Now with <strong>weather</strong> fixes.</p>";
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, description_path = DescriptionFile(html) }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("<h2>", res.Summary + string.Join(" ", res.Warnings));
+        Assert.Contains("Markdown", res.Summary + string.Join(" ", res.Warnings));
+        Assert.Empty(fake.Posts);
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_HtmlInsideCode_IsAllowed()
+    {
+        var fake = new FakeEdit();
+        var md = "Use `<br>` for a line break.\n\n```html\n<p>Example</p>\n```";
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, description_path = DescriptionFile(md) }, dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_ReportsATextDiffOfTheDescription()
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, description_path = DescriptionFile() }, dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        var diff = res.Data!.Value.GetProperty("description_diff");
+        Assert.False(diff.GetProperty("equivalent").GetBoolean());
+        var lines = diff.GetProperty("lines").EnumerateArray().Select(l => l.GetString()!).ToList();
+        Assert.Contains(lines, l => l.StartsWith("+ ", StringComparison.Ordinal) && l.Contains("weather", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("- ", StringComparison.Ordinal) && l.Contains("Hello", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, l => l.Contains('<'));
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_UnrecognizedAnswerButSavedForm_CountsAsSaved()
+    {
+        var fake = new FakeEdit();
+        var sha = ParsedEditForm(fake.EditPage).Fingerprint();
+        // ModDB answers with a page the parser does not know, and the edit form read back holds the new summary.
+        fake.PostResponse = () =>
+        {
+            fake.EditPage = EditForm(HashB, h => h.Replace("A test summary that is long enough to pass the minimum length check.", NewSummary, StringComparison.Ordinal));
+            return Html(fake.EditPage);
+        };
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, summary = NewSummary, expected_form_sha256 = sha }, dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Single(fake.Posts);
+        Assert.Contains(res.Warnings, w => w.Contains("read back", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_UnrecognizedAnswerAndReadBackFails_AsksToCheck()
+    {
+        var fake = new FakeEdit();
+        var sha = ParsedEditForm(fake.EditPage).Fingerprint();
+        fake.PostResponse = () =>
+        {
+            fake.EditPage = ChallengePage;
+            return Html("<html><body>Something else</body></html>");
+        };
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, summary = NewSummary, expected_form_sha256 = sha }, dryRun: false);
+
+        Assert.False(res.Success);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/{Slug}");
+    }
+
+    [Fact]
     public void SiteActions_ListUpdateModPage()
     {
         var action = Assert.Single(
@@ -1215,7 +1298,7 @@ public sealed class ModDbWriteTests : IDisposable
         }
     }
 
-    private UpdateChangelogRequest ChangelogRequest(string? changelog = Changelog, string? preview = "default", string version = "1.4.3") => new()
+    private UpdateChangelogRequest ChangelogRequest(string? changelog = NewsChangelog, string? preview = "default", string version = "1.4.3") => new()
     {
         Site = "moddb",
         Target = new ModTarget { Site = "moddb", ModSlug = Slug },
@@ -1249,8 +1332,8 @@ public sealed class ModDbWriteTests : IDisposable
         var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(), dryRun: true);
 
         Assert.True(res.Success, res.Summary);
-        Assert.Contains(res.PlannedSteps, s => s.Contains(ModDbHtml.PlainText(Changelog, 500), StringComparison.Ordinal));
-        Assert.Contains(res.PlannedSteps, s => s.Contains(ModDbHtml.FromMarkdown(Changelog), StringComparison.Ordinal));
+        Assert.Contains(res.PlannedSteps, s => s.Contains(ModDbHtml.PlainText(NewsChangelog, 500), StringComparison.Ordinal));
+        Assert.Contains(res.PlannedSteps, s => s.Contains(ModDbHtml.FromMarkdown(NewsChangelog), StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1265,8 +1348,43 @@ public sealed class ModDbWriteTests : IDisposable
 
         // A long changelog is cut to fit the summary instead of failing.
         var long_ = string.Join("\n\n", Enumerable.Range(0, 80).Select(i => $"Fixed problem number {i} in the weather system."));
-        var ok = await Adapter(new FakeNews().Handler).UpdateChangelogAsync(ChangelogRequest(long_), dryRun: true);
+        var ok = await Adapter(new FakeNews().Handler).UpdateChangelogAsync(ChangelogRequest(long_) with { Release = "linked_pages" }, dryRun: true);
         Assert.True(ok.Success, ok.Summary);
+    }
+
+    [Fact]
+    public async Task Changelog_DryRun_EverywhereWithFewerThanTwoImages_FailsBeforePosting()
+    {
+        var fake = new FakeNews();
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(Changelog), dryRun: true);
+
+        Assert.False(res.Success);
+        var text = res.Summary + " " + string.Join(" ", res.Warnings);
+        Assert.Contains("0 images", text);
+        Assert.Contains("linked_pages", text);
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task Changelog_Live_LinkedPages_PostsWithoutImagesAndSetsTheRelease()
+    {
+        var fake = new FakeNews();
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(Changelog) with { Release = "linked_pages" }, dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Equal("2", Value(Assert.Single(fake.Posts), "datechoose"));
+        Assert.Contains(res.PlannedSteps, s => s.Contains("release on linked pages only", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Changelog_UnknownRelease_IsRefused()
+    {
+        var fake = new FakeNews();
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest() with { Release = "homepage" }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("everywhere", res.Summary + string.Join(" ", res.Warnings));
+        Assert.Empty(fake.Posts);
     }
 
     [Fact]
@@ -1315,8 +1433,8 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Equal("1", Value(post, "type"));
         Assert.Equal("0", Value(post, "datechoose"));
         Assert.Equal("Skyrim Overhaul 1.4.3", Value(post, "name"));
-        Assert.Equal(ModDbHtml.PlainText(Changelog, 500), Value(post, "summary"));
-        Assert.Equal(ModDbHtml.FromMarkdown(Changelog), Value(post, "description"));
+        Assert.Equal(ModDbHtml.PlainText(NewsChangelog, 500), Value(post, "summary"));
+        Assert.Equal(ModDbHtml.FromMarkdown(NewsChangelog), Value(post, "description"));
         Assert.Equal("Submit", Value(post, "articles"));
         Assert.Equal("1", Value(post, "platformstemp"));
         Assert.Equal("preview.png", Assert.Single(post, p => p.Name == "logo").FileName);
@@ -1338,7 +1456,7 @@ public sealed class ModDbWriteTests : IDisposable
     {
         var fake = new FakeNews();
         var md = "Fixed a crash on load <script>alert(1)</script> and a few other long-standing weather problems.\n\n<img src=x onerror=alert(2)>";
-        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(md), dryRun: false);
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(md) with { Release = "linked_pages" }, dryRun: false);
 
         Assert.True(res.Success, res.Summary);
         var description = Value(Assert.Single(fake.Posts), "description");

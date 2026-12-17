@@ -263,6 +263,7 @@ public sealed partial class ModDbAdapter
             }
 
             var preview = CheckPreviewImage(request.PreviewImagePath, form, problems, manifestApplies: false);
+            var release = ResolveNewsRelease(form, request.Release, markdown, problems);
             ThrowIfProblems(problems);
 
             var steps = new List<string>
@@ -270,7 +271,7 @@ public sealed partial class ModDbAdapter
                 $"Signed in to ModDB as '{member}'; loaded the news form for '{slug}'.",
                 $"Post the news form to {form.Action} with type News, title '{name}', a {summary.Length}-character summary, " +
                 $"a {description.Length}-character HTML description, preview image '{Path.GetFileName(preview)}', " +
-                "release everywhere, and the form's current tags and links.",
+                $"{release.Label}, and the form's current tags and links.",
                 $"Summary as posted: {summary}",
                 $"Description as posted: {Preview(description)}",
                 "Read the result page and report the new article's address."
@@ -300,7 +301,7 @@ public sealed partial class ModDbAdapter
                 new("name", name),
                 new("summary", summary),
                 new("description", description),
-                new("datechoose", "0")
+                new("datechoose", release.Value)
             };
             var outcome = await PostFormAsync(
                 session, form, WithOverrides(form.RoundTripValues(), overrides), [new ModDbFilePart("logo", preview!)], ct);
@@ -343,6 +344,47 @@ public sealed partial class ModDbAdapter
                 Warnings = warnings
             };
         }, Failed);
+    }
+
+    /// <summary>ModDB shows a news post on its homepage only with this many images or videos, and refuses the form otherwise.</summary>
+    internal const int HomepageNewsMinImages = 2;
+
+    /// <summary>
+    /// Picks the news form's datechoose value. "everywhere" (the default) includes ModDB's homepage, which ModDB
+    /// refuses for an article with fewer than <see cref="HomepageNewsMinImages"/> images, so that is checked here
+    /// before anything is posted. "linked_pages" shows the article only on the pages it links.
+    /// </summary>
+    private static (string Value, string Label) ResolveNewsRelease(ModDbForm form, string? requested, string markdown, List<string> problems)
+    {
+        var choice = Blank(requested)?.ToLowerInvariant().Replace('-', '_').Replace(' ', '_') ?? "everywhere";
+        var (value, label) = choice switch
+        {
+            "everywhere" => ("0", "release everywhere"),
+            "linked_pages" or "linked" => ("2", "release on linked pages only"),
+            _ => (string.Empty, string.Empty)
+        };
+        if (value.Length == 0)
+        {
+            problems.Add($"Unknown release '{requested}'. Use 'everywhere' or 'linked_pages'.");
+            return ("0", "release everywhere");
+        }
+
+        var options = form.Fields.FirstOrDefault(f => f.Name == "datechoose")?.Options;
+        if (options is { Count: > 0 } && options.All(o => o.Value != value))
+        {
+            problems.Add($"The news form has no '{label}' option. ModDB may have changed the page.");
+        }
+
+        var images = ModDbHtml.ImageCount(markdown);
+        if (value == "0" && images < HomepageNewsMinImages)
+        {
+            problems.Add(
+                $"The changelog has {images} image{(images == 1 ? "" : "s")}. ModDB refuses a news article released everywhere, " +
+                $"including its homepage, unless it has {HomepageNewsMinImages} or more images or videos. Add images to the changelog " +
+                "as Markdown (![alt text](https://...)), or pass release 'linked_pages' to show it only on the mod's own pages.");
+        }
+
+        return (value, label);
     }
 
     // ---- Update the mod page ----
@@ -443,6 +485,10 @@ public sealed partial class ModDbAdapter
                     {
                         problems.Add($"The description file '{full}' is empty.");
                     }
+                    else if (HtmlInMarkdown(full, markdown, action) is { } html)
+                    {
+                        problems.Add(html);
+                    }
                     else
                     {
                         newDescription = ModDbHtml.FromMarkdown(markdown);
@@ -489,6 +535,8 @@ public sealed partial class ModDbAdapter
                 web_url = pageUrl,
                 form_sha256 = fingerprint,
                 changes,
+                description_diff = newDescription is null ? null : DiffData(TextDiff.Lines(
+                    ModDbHtml.TextLines(current("description")), ModDbHtml.TextLines(newDescription))),
                 round_trip_fields = posted.Select(p => p.Key).ToList()
             };
 
@@ -531,12 +579,21 @@ public sealed partial class ModDbAdapter
                 CheckFor: string.Empty,
                 Thing: "change",
                 AfterCheck: "; if it changed, start from a new dry run"));
+            var warnings = new List<string>();
             if (reading.Failure is { } failure)
             {
-                return Failed(failure, outcome.Errors, data);
+                // A refusal changed nothing. Any other unrecognized answer may hide a saved edit (ModDB answers
+                // some edits with a page the parser does not know), so read the form back before saying so.
+                if (outcome.Refused || !await EditSavedAsync(session, editUrl, overrides, ct))
+                {
+                    return Failed(failure, outcome.Errors, data);
+                }
+
+                warnings.Add(
+                    "ModDB answered the edit with a page ModHosting MCP does not recognize, but the edit form read back " +
+                    $"afterwards holds the new {fields}, so the update counts as saved.");
             }
 
-            var warnings = new List<string>();
             if (reading.AwaitingWarning is { } awaiting)
             {
                 warnings.Add(awaiting);
@@ -553,6 +610,71 @@ public sealed partial class ModDbAdapter
                 Warnings = warnings
             };
         }, (text, details) => Failed(text, details));
+    }
+
+    /// <summary>
+    /// Says why a description file with raw HTML is refused, or returns null. The Markdown is converted with
+    /// HTML turned off, so a tag would reach ModDB as visible text.
+    /// </summary>
+    internal static string? HtmlInMarkdown(string path, string markdown, string action)
+    {
+        var tags = ModDbHtml.RawHtmlTags(markdown);
+        return tags.Count == 0
+            ? null
+            : $"The description file '{path}' contains HTML tags ({string.Join(", ", tags.Take(6))}). " +
+              $"{action} takes Markdown and does not pass HTML through, so ModDB would show the tags as text. " +
+              "Write the description in Markdown, or put the HTML in a code block if it should appear as code.";
+    }
+
+    /// <summary>The description diff in the result's snake_case shape.</summary>
+    private static object DiffData(TextDiff.Result diff) => new
+    {
+        equivalent = diff.Equivalent,
+        lines_removed = diff.LinesRemoved,
+        lines_added = diff.LinesAdded,
+        lines = diff.Lines,
+        truncated = diff.Truncated
+    };
+
+    /// <summary>
+    /// Reloads the edit form after a post whose answer was not recognized and checks that every field the post
+    /// changed now reads as sent. ModDB may rewrite the description's markup, so the description is compared by
+    /// its text. Any failure to read the form counts as not saved, so the caller still asks the user to check.
+    /// </summary>
+    private async Task<bool> EditSavedAsync(
+        ModDbSession session, string editUrl, IReadOnlyList<KeyValuePair<string, string>> sent, CancellationToken ct)
+    {
+        ModDbForm form;
+        try
+        {
+            form = await LoadFormAsync(session, editUrl, ModFormName, "read the edit form back", ct);
+        }
+        catch (Exception ex) when (ex is ModDbWriteException or ModDbChallengeException or HttpRequestException
+                                   || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return false;
+        }
+
+        static string Collapse(string value) => string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+        foreach (var (field, value) in sent)
+        {
+            var now = form.Fields.FirstOrDefault(f => f.Name == field)?.Values.FirstOrDefault();
+            if (now is null)
+            {
+                return false;
+            }
+
+            var same = field == "description"
+                ? ModDbHtml.SameText(now, value)
+                : string.Equals(Collapse(now), Collapse(value), StringComparison.Ordinal);
+            if (!same)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>

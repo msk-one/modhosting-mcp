@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using HtmlAgilityPack;
 using Markdig;
+using Markdig.Syntax;
 
 namespace ModHostingMcp.Adapters.ModDb;
 
@@ -54,6 +55,72 @@ public static class ModDbHtml
         if (cut <= 0) return collapsed[..maxLength];
         return collapsed[..cut].TrimEnd();
     }
+
+    /// <summary>
+    /// Names the raw HTML tags in Markdown, outside code spans and code blocks, in the order they first appear.
+    /// <see cref="FromMarkdown"/> turns HTML off, so a tag here would reach ModDB as visible text.
+    /// </summary>
+    public static IReadOnlyList<string> RawHtmlTags(string markdown)
+    {
+        if (string.IsNullOrWhiteSpace(markdown)) return [];
+
+        var html = new List<string>();
+        var document = Markdown.Parse(markdown, new MarkdownPipelineBuilder().UseEmphasisExtras().UseAutoLinks().Build());
+        foreach (var node in document.Descendants())
+        {
+            switch (node)
+            {
+                case Markdig.Syntax.HtmlBlock block:
+                    html.Add(block.Lines.ToString());
+                    break;
+                case Markdig.Syntax.Inlines.HtmlInline inline:
+                    html.Add(inline.Tag);
+                    break;
+            }
+        }
+
+        return html
+            .SelectMany(h => System.Text.RegularExpressions.Regex.Matches(h, @"</?([A-Za-z][A-Za-z0-9]*)").Select(m => m.Groups[1].Value.ToLowerInvariant()))
+            .Distinct(StringComparer.Ordinal)
+            .Select(name => $"<{name}>")
+            .ToList();
+    }
+
+    /// <summary>Counts the images a Markdown text links, as ModDB counts them in a news article.</summary>
+    public static int ImageCount(string markdown)
+    {
+        if (string.IsNullOrWhiteSpace(markdown)) return 0;
+        var document = Markdown.Parse(markdown, Pipeline);
+        return document.Descendants<Markdig.Syntax.Inlines.LinkInline>().Count(link => link.IsImage);
+    }
+
+    /// <summary>
+    /// The readable text of an HTML description, one line per block, with entities decoded and spaces collapsed.
+    /// Used to show a description change as lines and to check a page after an edit, where ModDB may rewrite
+    /// the markup but keeps the text.
+    /// </summary>
+    public static IReadOnlyList<string> TextLines(string html)
+    {
+        if (string.IsNullOrWhiteSpace(html)) return [];
+
+        var doc = new HtmlDocument();
+        doc.LoadHtml(html);
+        var sb = new StringBuilder();
+        foreach (var n in doc.DocumentNode.DescendantsAndSelf())
+        {
+            if (n.NodeType == HtmlNodeType.Text) sb.Append(n.InnerText);
+            else if (n.NodeType == HtmlNodeType.Element && n.Name is "p" or "li" or "h2" or "h3" or "br" or "hr" or "pre" or "blockquote" or "div") sb.Append('\n');
+        }
+
+        return WebUtility.HtmlDecode(sb.ToString())
+            .Split('\n')
+            .Select(line => string.Join(' ', line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)))
+            .Where(line => line.Length > 0)
+            .ToList();
+    }
+
+    /// <summary>True when two HTML descriptions read the same, whatever their markup.</summary>
+    public static bool SameText(string a, string b) => TextLines(a).SequenceEqual(TextLines(b), StringComparer.Ordinal);
 
     // Text of a node with a space between elements so words from neighbouring blocks do not fuse.
     private static string BlockText(HtmlNode node)

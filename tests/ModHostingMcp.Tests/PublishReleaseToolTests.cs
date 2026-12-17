@@ -193,4 +193,29 @@ public sealed class PublishReleaseToolTests : IDisposable
         Assert.Equal(0, nexus.Publishes);
         Assert.Equal(0, moddb.Publishes);
     }
+
+    [Fact]
+    public async Task PublishRelease_Direct_FileDescription_ReachesTheAdapter()
+    {
+        var moddb = new StubAdapter("moddb", Published, fromUrl: true);
+        var tools = new ModHostingTools(new SiteAdapterRegistry([moddb]), new ServerOptions());
+
+        await tools.PublishRelease(sites: "moddb", version: "1.5.0", archive_url: "https://cdn.example/a.zip", mod_slug: "my-mod",
+            file_description: "  Installer for 1.5.0.  ", dry_run: true);
+
+        Assert.Equal("Installer for 1.5.0.", moddb.LastRequest!.FileDescription);
+    }
+
+    [Fact]
+    public async Task PublishRelease_Manifest_FileDescriptionOverridesTheManifestSummary()
+    {
+        var moddb = new StubAdapter("moddb", Published, fromUrl: true);
+        var tools = new ModHostingTools(new SiteAdapterRegistry([moddb]), new ServerOptions());
+
+        await tools.PublishRelease(manifest_path: UrlOnlyManifest(withNexus: false), file_description: "Installer for 1.5.0.", dry_run: true);
+        Assert.Equal("Installer for 1.5.0.", moddb.LastRequest!.FileDescription);
+
+        await tools.PublishRelease(manifest_path: UrlOnlyManifest(withNexus: false), dry_run: true);
+        Assert.NotEqual("Installer for 1.5.0.", moddb.LastRequest!.FileDescription);
+    }
 }

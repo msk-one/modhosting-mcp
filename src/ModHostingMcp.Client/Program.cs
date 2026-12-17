@@ -116,7 +116,18 @@ static async Task<int> RunAsync(string[] args)
     }
 
     // Connected MCP commands
-    await using var session = await ConnectAsync(httpUrl, serverBin, sitesFilter);
+    ModHostingMcpClientSession connected;
+    try
+    {
+        connected = await ConnectAsync(httpUrl, serverBin, sitesFilter);
+    }
+    catch (ServerStartException ex)
+    {
+        Console.Error.WriteLine(ex.Message);
+        return 1;
+    }
+
+    await using var session = connected;
 
     switch (command)
     {
@@ -268,59 +279,18 @@ static async Task<ModHostingMcpClientSession> ConnectAsync(string? httpUrl, stri
     }
 
     var (cmd, cmdArgs) = ResolveServerLaunchCommand(serverBin, sitesFilter);
-    return await ModHostingMcpClientSession.ConnectStdioAsync(cmd, cmdArgs);
+    try
+    {
+        return await ModHostingMcpClientSession.ConnectStdioAsync(cmd, cmdArgs);
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        throw new ServerStartException($"{ServerLocator.StartFailureHint(cmd)} ({ex.Message})", ex);
+    }
 }
 
-static (string Command, IReadOnlyList<string> Arguments) ResolveServerLaunchCommand(string? explicitServerBin, string? sitesFilter)
-{
-    var extra = new List<string> { "--transport", "stdio" };
-    if (!string.IsNullOrWhiteSpace(sitesFilter))
-    {
-        extra.Add("--sites");
-        extra.Add(sitesFilter);
-    }
-
-    if (!string.IsNullOrWhiteSpace(explicitServerBin))
-    {
-        if (explicitServerBin.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-        {
-            return ("dotnet", [explicitServerBin, .. extra]);
-        }
-        return (explicitServerBin, extra);
-    }
-
-    // 1. Check sibling built modhosting-mcp-server binary next to modhosting-mcp-client
-    var baseDir = AppContext.BaseDirectory;
-    var siblingExe = Path.Combine(baseDir, OperatingSystem.IsWindows() ? "modhosting-mcp-server.exe" : "modhosting-mcp-server");
-    if (File.Exists(siblingExe))
-    {
-        return (siblingExe, extra);
-    }
-
-    // 2. Check workspace build output (src/ModHostingMcp.Server/bin/{Config}/net10.0/modhosting-mcp-server.dll)
-    var dir = new DirectoryInfo(Directory.GetCurrentDirectory());
-    while (dir is not null)
-    {
-        var serverProj = Path.Combine(dir.FullName, "src", "ModHostingMcp.Server", "ModHostingMcp.Server.csproj");
-        if (File.Exists(serverProj))
-        {
-            foreach (var cfg in new[] { "Release", "Debug" })
-            {
-                var dll = Path.Combine(dir.FullName, "src", "ModHostingMcp.Server", "bin", cfg, "net10.0", "modhosting-mcp-server.dll");
-                if (File.Exists(dll))
-                {
-                    return ("dotnet", [dll, .. extra]);
-                }
-            }
-
-            return ("dotnet", ["run", "--project", serverProj, "--no-launch-profile", "--", .. extra]);
-        }
-        dir = dir.Parent;
-    }
-
-    // 3. Fallback to PATH
-    return ("modhosting-mcp-server", extra);
-}
+static (string Command, IReadOnlyList<string> Arguments) ResolveServerLaunchCommand(string? explicitServerBin, string? sitesFilter) =>
+    ServerLocator.Resolve(explicitServerBin, sitesFilter, AppContext.BaseDirectory, Directory.GetCurrentDirectory(), AppContext.BaseDirectory);
 
 static void PrintHelp()
 {

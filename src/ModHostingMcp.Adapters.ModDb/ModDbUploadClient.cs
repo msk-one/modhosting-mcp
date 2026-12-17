@@ -241,9 +241,7 @@ public sealed class ModDbUploadClient(HttpClient http, ModDbOptions options, Tim
         var body = await response.Content.ReadAsStringAsync(ct);
         if (ModDbHtmlParser.LooksLikeAntiBotChallenge(response.StatusCode, body))
         {
-            throw new ModDbChallengeException(
-                $"ModDB returned an anti-bot/CAPTCHA challenge ({(int)response.StatusCode}) for '{uploadUrl.Host}'. " +
-                "ModHosting MCP does not bypass CAPTCHA or Cloudflare gates; inspect or publish via your browser using ModHosting MCP's Release Staging Kit.");
+            throw new ModDbChallengeException(ModDbChallenge.Message((int)response.StatusCode, uploadUrl.Host));
         }
 
         if (!response.IsSuccessStatusCode)

@@ -156,6 +156,7 @@ public sealed class ModHostingTools
         [Description("Mod slug (single-site mode, e.g. ModDB slug).")] string? mod_slug = null,
         [Description("Existing file ID / update chain ID (Nexus Mods file update).")] string? file_id = null,
         [Description("File display name.")] string? file_display_name = null,
+        [Description("Short description of the file (Nexus Mods file description, ModDB file summary). Overrides the manifest summary if provided.")] string? file_description = null,
         [Description("File category ('main', 'optional', 'miscellaneous').")] string? category = null,
         [Description("Changelog text in Markdown.")] string? changelog_markdown = null,
         [Description("Optional staging output directory root.")] string? staging_output_dir = null,
@@ -220,7 +221,7 @@ public sealed class ModHostingTools
                     Version = effectiveVersion,
                     ArchivePath = resolvedArchive ?? string.Empty,
                     FileDisplayName = file_display_name ?? loaded.Manifest.Artifact?.DisplayName ?? $"{loaded.Manifest.Name} v{effectiveVersion}",
-                    FileDescription = loaded.Manifest.Summary,
+                    FileDescription = Blank(file_description) ?? loaded.Manifest.Summary,
                     Category = category ?? cfg.Category ?? loaded.Manifest.Artifact?.Category ?? "main",
                     ChangelogMarkdown = effectiveChangelog,
                     DescriptionMarkdown = loaded.DescriptionMarkdown,
@@ -291,6 +292,7 @@ public sealed class ModHostingTools
             Version = version,
             ArchivePath = archive_path ?? string.Empty,
             FileDisplayName = file_display_name,
+            FileDescription = Blank(file_description),
             Category = category ?? "main",
             ChangelogMarkdown = changelog_markdown,
             StagingOutputDir = staging_output_dir,
@@ -316,6 +318,7 @@ public sealed class ModHostingTools
         [Description("Local preview image path for the news article, required by ModDB.")] string? preview_image_path = null,
         [Description("Optional staging output directory root.")] string? staging_output_dir = null,
         [Description("Preview without writing live changes. Defaults to true.")] bool? dry_run = null,
+        [Description("ModDB only: where the news article appears. 'everywhere' (default) includes ModDB's homepage, which needs 2 or more images in the changelog; 'linked_pages' shows it only on the pages it links, such as the mod's page.")] string? release = null,
         CancellationToken ct = default)
     {
         var effectiveDryRun = dry_run ?? _options.DefaultDryRun;
@@ -332,7 +335,8 @@ public sealed class ModHostingTools
             Version = version,
             ChangelogMarkdown = changelog_markdown,
             StagingOutputDir = staging_output_dir,
-            PreviewImagePath = preview_image_path
+            PreviewImagePath = preview_image_path,
+            Release = release
         }, effectiveDryRun, ct);
 
         return Serialize(result);
@@ -513,4 +517,6 @@ public sealed class ModHostingTools
     }
 
     private static string Serialize(object value) => JsonSerializer.Serialize(value, OutputJsonOptions);
+
+    private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }
