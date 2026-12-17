@@ -173,6 +173,25 @@ public sealed class ModDbHtmlTests
     }
 
     [Fact]
+    public void SameContent_SeesChangedLinksAndImages()
+    {
+        Assert.False(ModDbHtml.SameContent(
+            "<p><a href=\"https://old.test/file\">Download</a></p>",
+            "<p><a href=\"https://new.test/file\">Download</a></p>"));
+        Assert.False(ModDbHtml.SameContent(
+            "<p>Shot</p><p><img src=\"https://x.test/a.jpg\" alt=\"Shot\" /></p>",
+            "<p>Shot</p><p><img src=\"https://x.test/b.jpg\" alt=\"Shot\" /></p>"));
+    }
+
+    [Fact]
+    public void SameContent_IgnoresMarkupModDbMayRewrite()
+    {
+        Assert.True(ModDbHtml.SameContent(
+            "<p><a href=\"https://x.test/?a=1&b=2\">Link</a> and <img src=\"https://x.test/a.jpg\" /></p>",
+            "<p>\n<a rel=\"nofollow\" class=\"ext\" href=\" https://x.test/?a=1&amp;b=2 \">Link</a>  and <img alt=\"\" src=\"https://x.test/a.jpg\"></p>"));
+    }
+
+    [Fact]
     public void TextDiff_ListsRemovedAndAddedLinesInOrder()
     {
         var diff = TextDiff.Lines(["a", "b", "c"], ["a", "c", "d"]);

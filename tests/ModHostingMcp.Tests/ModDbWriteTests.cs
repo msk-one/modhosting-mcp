@@ -1217,6 +1217,31 @@ public sealed class ModDbWriteTests : IDisposable
     }
 
     [Fact]
+    public async Task UpdatePage_Live_UnrecognizedAnswerAndOnlyTheLinkDiffers_IsNotCountedAsSaved()
+    {
+        // The new description changes only a link target; the form read back still has the old one.
+        var oldHtml = "<p>Get it <a href=\"https://old.test/file\">here</a>.</p>";
+        var fake = new FakeEdit { EditPage = EditForm(HashA, h => SetDescription(h, oldHtml)) };
+        var sha = ParsedEditForm(fake.EditPage).Fingerprint();
+        fake.PostResponse = () => Html(fake.EditPage);
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, description_path = DescriptionFile("Get it [here](https://new.test/file)."), expected_form_sha256 = sha },
+            dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Single(fake.Posts);
+        AssertAsksToCheck(res.Summary, $"{Base}/mods/{Slug}");
+    }
+
+    private static string SetDescription(string formHtml, string description)
+    {
+        var start = formHtml.IndexOf("<textarea name=\"description\"", StringComparison.Ordinal);
+        var open = formHtml.IndexOf('>', start) + 1;
+        var close = formHtml.IndexOf("</textarea>", open, StringComparison.Ordinal);
+        return formHtml[..open] + System.Net.WebUtility.HtmlEncode(description) + formHtml[close..];
+    }
+
+    [Fact]
     public async Task UpdatePage_Live_UnrecognizedAnswerAndReadBackFails_AsksToCheck()
     {
         var fake = new FakeEdit();

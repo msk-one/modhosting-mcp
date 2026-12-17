@@ -639,7 +639,8 @@ public sealed partial class ModDbAdapter
     /// <summary>
     /// Reloads the edit form after a post whose answer was not recognized and checks that every field the post
     /// changed now reads as sent. ModDB may rewrite the description's markup, so the description is compared by
-    /// its text. Any failure to read the form counts as not saved, so the caller still asks the user to check.
+    /// its text and its link and image addresses. Any failure to read the form counts as not saved, so the caller
+    /// still asks the user to check.
     /// </summary>
     private async Task<bool> EditSavedAsync(
         ModDbSession session, string editUrl, IReadOnlyList<KeyValuePair<string, string>> sent, CancellationToken ct)
@@ -666,7 +667,7 @@ public sealed partial class ModDbAdapter
             }
 
             var same = field == "description"
-                ? ModDbHtml.SameText(now, value)
+                ? ModDbHtml.SameContent(now, value)
                 : string.Equals(Collapse(now), Collapse(value), StringComparison.Ordinal);
             if (!same)
             {

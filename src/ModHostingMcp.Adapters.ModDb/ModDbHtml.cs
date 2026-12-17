@@ -122,6 +122,32 @@ public static class ModDbHtml
     /// <summary>True when two HTML descriptions read the same, whatever their markup.</summary>
     public static bool SameText(string a, string b) => TextLines(a).SequenceEqual(TextLines(b), StringComparer.Ordinal);
 
+    /// <summary>
+    /// The link and image addresses of an HTML description, in document order, entity-decoded and trimmed:
+    /// "a " plus each href and "img " plus each src. Other attributes are left out, so markup ModDB adds or
+    /// reorders (rel, class, quoting) does not count as a change.
+    /// </summary>
+    public static IReadOnlyList<string> Targets(string html)
+    {
+        if (string.IsNullOrWhiteSpace(html)) return [];
+
+        var doc = new HtmlDocument();
+        doc.LoadHtml(html);
+        return doc.DocumentNode.Descendants()
+            .Where(n => n.NodeType == HtmlNodeType.Element && n.Name is "a" or "img")
+            .Select(n => (n.Name, Value: n.GetAttributeValue(n.Name == "a" ? "href" : "src", null)))
+            .Where(t => t.Value is not null)
+            .Select(t => $"{t.Name} {WebUtility.HtmlDecode(t.Value!).Trim()}")
+            .ToList();
+    }
+
+    /// <summary>
+    /// True when two HTML descriptions have the same text and the same link and image addresses, whatever
+    /// their markup. Used to confirm an edit was saved, where a text-only check would miss a changed link or image.
+    /// </summary>
+    public static bool SameContent(string a, string b) =>
+        SameText(a, b) && Targets(a).SequenceEqual(Targets(b), StringComparer.Ordinal);
+
     // Text of a node with a space between elements so words from neighbouring blocks do not fuse.
     private static string BlockText(HtmlNode node)
     {
