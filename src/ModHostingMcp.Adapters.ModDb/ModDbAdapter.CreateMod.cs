@@ -118,6 +118,10 @@ public sealed partial class ModDbAdapter
                 {
                     problems.Add($"The description file '{full}' is empty.");
                 }
+                else if (HtmlInMarkdown(full, markdown, "create_mod_page") is { } html)
+                {
+                    problems.Add(html);
+                }
                 else
                 {
                     description = ModDbHtml.FromMarkdown(markdown);

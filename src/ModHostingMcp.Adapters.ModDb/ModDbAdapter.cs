@@ -110,7 +110,7 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
             Parameters =
             [
                 new() { Name = "mod_slug", Type = "string", Required = true, Description = "ModDB mod slug." },
-                new() { Name = "description_path", Type = "string", Required = false, Description = "Path to a Markdown file; it is converted to the HTML ModDB accepts. Give this or 'summary' (or both)." },
+                new() { Name = "description_path", Type = "string", Required = false, Description = "Path to a Markdown file; it is converted to the HTML ModDB accepts. HTML tags in it are refused, since ModDB would show them as text. Give this or 'summary' (or both)." },
                 new() { Name = "summary", Type = "string", Required = false, Description = "Plain-text summary, 50 to 1000 characters. Omit to leave it as it is." },
                 new() { Name = "expected_form_sha256", Type = "string", Required = false, Description = "form_sha256 from the dry run you reviewed. Required when dry_run is false." }
             ]
@@ -130,7 +130,7 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
                 new() { Name = "genre", Type = "string", Required = true, Description = "Genre by name or id, for example 'Role Playing'." },
                 new() { Name = "theme", Type = "string", Required = true, Description = "Theme by name or id, for example 'Fantasy'." },
                 new() { Name = "players", Type = "string", Required = true, Description = "Player mode by name or id, for example 'Multiplayer & Co-op'." },
-                new() { Name = "description_path", Type = "string", Required = false, Description = "Path to a Markdown file; it is converted to the HTML ModDB accepts." },
+                new() { Name = "description_path", Type = "string", Required = false, Description = "Path to a Markdown file; it is converted to the HTML ModDB accepts. HTML tags in it are refused, since ModDB would show them as text." },
                 new() { Name = "developer", Type = "string", Required = false, Description = "Development group by name or id. Defaults to your own group when the form lists one." },
                 new() { Name = "release", Type = "string", Required = false, DefaultValue = "tbd", Description = "One of: released, early_access, tbd." },
                 new() { Name = "release_date", Type = "string", Required = false, Description = "YYYY-MM-DD. Required for released and early_access." },
@@ -587,9 +587,7 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
 
         if (ModDbHtmlParser.LooksLikeAntiBotChallenge(status, body))
         {
-            throw new InvalidOperationException(
-                $"ModDB returned an anti-bot/CAPTCHA challenge ({(int)status}) for '{finalUrl}'. " +
-                "ModHosting MCP does not bypass CAPTCHA or Cloudflare gates; inspect or publish via your browser using ModHosting MCP's Release Staging Kit.");
+            throw new InvalidOperationException(ModDbChallenge.Message((int)status, finalUrl.ToString()));
         }
 
         if ((int)status is < 200 or >= 300)

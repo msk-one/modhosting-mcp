@@ -7,6 +7,20 @@ public sealed record ModDbPage(Uri FinalUrl, HttpStatusCode Status, string Html)
 
 public sealed class ModDbChallengeException(string message) : InvalidOperationException(message);
 
+/// <summary>Wording for ModDB's anti-bot challenge, shared by every request path.</summary>
+public static class ModDbChallenge
+{
+    /// <summary>
+    /// Says that ModDB's Cloudflare check stopped the request and what to do. The check often blocks cloud and
+    /// datacenter machines outright, whatever the cookie, so the advice is to run from another connection.
+    /// </summary>
+    public static string Message(int status, string where) =>
+        $"ModDB returned an anti-bot/CAPTCHA challenge ({status}) for '{where}': its Cloudflare check blocked this machine. " +
+        "This is common on cloud and datacenter machines, and a valid cookie does not help. " +
+        "ModHosting MCP does not bypass CAPTCHA or Cloudflare gates: run it from a home or office connection, " +
+        "or publish via your browser using ModHosting MCP's Release Staging Kit.";
+}
+
 /// <summary>
 /// A signed-in ModDB web session. The freeman cookie goes only to the configured base host,
 /// requests to that host are paced, and an anti-bot challenge stops the call with an error.
@@ -83,9 +97,7 @@ public sealed class ModDbSession
 
         if (ModDbHtmlParser.LooksLikeAntiBotChallenge(status, html))
         {
-            throw new ModDbChallengeException(
-                $"ModDB returned an anti-bot/CAPTCHA challenge ({(int)status}) for '{finalUrl}'. " +
-                "ModHosting MCP does not bypass CAPTCHA or Cloudflare gates; inspect or publish via your browser using ModHosting MCP's Release Staging Kit.");
+            throw new ModDbChallengeException(ModDbChallenge.Message((int)status, finalUrl.ToString()));
         }
 
         return new ModDbPage(finalUrl, status, html);

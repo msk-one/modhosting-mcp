@@ -91,7 +91,7 @@ public sealed class ModDbCreateModTests : IDisposable
     private JsonElement Args(Action<Dictionary<string, object?>>? change = null)
     {
         var md = Path.Combine(_dir, "description.md");
-        File.WriteAllText(md, "## What it is\n\nCommunity multiplayer for **Oblivion Remastered**.\n\n<script>alert(1)</script>");
+        File.WriteAllText(md, "## What it is\n\nCommunity multiplayer for **Oblivion Remastered**.");
         var args = new Dictionary<string, object?>
         {
             ["name"] = "OBMP - Oblivion Remastered Multiplayer",
@@ -114,6 +114,19 @@ public sealed class ModDbCreateModTests : IDisposable
 
     private static string? Value(List<(string Name, string? FileName, string? Value)> parts, string name) =>
         parts.Where(p => p.Name == name && p.FileName is null).Select(p => p.Value).FirstOrDefault();
+
+    [Fact]
+    public async Task CreateMod_DryRun_HtmlDescription_IsRefused()
+    {
+        var site = new FakeSite();
+        var html = Path.Combine(_dir, "html-description.md");
+        File.WriteAllText(html, "<h2>OB:MP</h2>\n<p>Community multiplayer.</p>");
+        var res = await Adapter(site.Handler).ExecuteActionAsync("create_mod_page", Args(a => a["description_path"] = html), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("<h2>", res.Summary + string.Join(" ", res.Warnings));
+        Assert.DoesNotContain(site.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
 
     [Fact]
     public async Task CreateMod_DryRun_ResolvesEverythingAndPostsNothing()

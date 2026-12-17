@@ -45,7 +45,7 @@
 
 Writes are dry runs until you pass `dry_run=false` (`--live` in the client). Where a site has no API for an action and no signed-in session is available, ModHosting MCP prepares a kit for the website form: the BBCode, file hashes and field values, plus a link to the page. The kit goes to `.modmcp/staging/<site>/<version>/` as `release-kit.json`, `INSTRUCTIONS.md` and, when there is a description, `description.bbcode`.
 
-`modhosting-mcp-client` in the images is the client CLI in `src/ModHostingMcp.Client`. From a clone you run it with `dotnet run --project src/ModHostingMcp.Client --`. The MCP server that your AI client starts is `src/ModHostingMcp.Server`.
+`modhosting-mcp-client` in the images is the client CLI in `src/ModHostingMcp.Client`. From a clone you run it with `dotnet run --project src/ModHostingMcp.Client --`. The MCP server that your AI client starts is `src/ModHostingMcp.Server`. The client CLI starts the server for its commands. It looks for `modhosting-mcp-server` next to its own files first, then for a built server project in the clone that holds the current folder or the CLI itself, and otherwise runs `dotnet run` on that project. Pass `--server-bin` with the path to `modhosting-mcp-server.dll` to choose the server yourself.
 
 ## Supported AI clients
 
@@ -218,6 +218,15 @@ export MODDB_FREEMAN_COOKIE="$(security find-generic-password -a "$USER" -s MODD
 Pass it to the server like the Nexus Mods key, for example with `-e MODDB_FREEMAN_COOKIE="$MODDB_FREEMAN_COOKIE"` in `claude mcp add`. The cookie is sent only to `www.moddb.com`, never to the upload host, and tools show it only masked.
 
 Without the cookie, `publish_release` and `update_changelog` write the kit described above, and the result says how to set the cookie.
+
+#### Before you post to ModDB
+
+* `update_mod_page` takes Markdown only. It refuses a description file with HTML tags, because ModDB would show the tags as text. HTML inside a code block or a code span is fine. The dry run's `description_diff` lists the changed lines as plain text.
+* When ModDB's answer to an edit isn't one `update_mod_page` recognizes, it reads the edit form back. If the form holds the new values, the update counts as saved and the result notes it. If not, the result asks you to check the page before running again.
+* `update_changelog` has a `release` parameter for ModDB news: `everywhere` (the default, which includes ModDB's homepage) or `linked_pages` (only the pages the article links, such as the mod's page). ModDB refuses a post released everywhere unless it has 2 or more images, so the dry run counts the images in the changelog's Markdown. Add them as `![alt text](https://...)`, or use `linked_pages`.
+* `publish_release` takes `file_description` for the file's summary on ModDB and its description on Nexus Mods. Without it, the manifest's `summary` is used.
+* On ModDB, the Download button on a mod page picks its file by itself. No form setting or tool chooses it, and it can keep showing an archived file after a newer one is live. ModHosting MCP never archives ModDB files, because archiving asks for a reason on the website and undoing it can need ModDB staff. On Nexus Mods, an upload archives the version it replaces by default.
+* ModDB's Cloudflare check often blocks cloud and datacenter machines, whatever the cookie. Run ModDB writes from a home or office connection.
 
 ### Resources and prompts
 
