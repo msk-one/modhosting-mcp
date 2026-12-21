@@ -83,7 +83,7 @@ public sealed partial class ModDbAdapter
                     problems.Add($"The description of '{image.Title}' is {image.Summary.Length} characters; ModDB allows at most {ImageSummaryMaxLength}.");
                 }
 
-                CheckFile($"image '{image.Title}'", image.Path, (0, ImageExtensions), problems);
+                CheckImage($"image '{image.Title}'", image.Path, (0, ImageExtensions), problems);
                 toAdd.Add(image);
             }
 

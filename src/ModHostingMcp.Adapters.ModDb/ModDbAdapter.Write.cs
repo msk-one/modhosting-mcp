@@ -403,6 +403,10 @@ public sealed partial class ModDbAdapter
         "admin[articles]", "admin[media]", "admin[downloads]", "mods"
     ];
     private const int ModSummaryMaxLength = 1000;
+
+    /// <summary>The add-mod form's limits for its icon and header fields (read on 2026-12-10).</summary>
+    private const long ModImageMaxKb = 1024;
+    private static readonly string[] ModImageExtensions = ["gif", "jpg", "jpeg", "png"];
     private const int ChangePreviewLength = 400;
 
     private async Task<SiteActionResult> UpdateModPageAsync(JsonElement parameters, bool dryRun, CancellationToken ct)
@@ -413,9 +417,13 @@ public sealed partial class ModDbAdapter
         var summary = GetOptionalParam(parameters, "summary");
         var hasSummary = !string.IsNullOrWhiteSpace(summary);
         var expected = Blank(GetOptionalParam(parameters, "expected_form_sha256"))?.ToLowerInvariant();
-        if (descriptionPath is null && !hasSummary)
+        var imagePaths = new[] { ("header", Blank(GetOptionalParam(parameters, "header_path"))), ("icon", Blank(GetOptionalParam(parameters, "icon_path"))) }
+            .Where(i => i.Item2 is not null)
+            .Select(i => (Field: i.Item1, Path: Path.GetFullPath(i.Item2!)))
+            .ToList();
+        if (descriptionPath is null && !hasSummary && imagePaths.Count == 0)
         {
-            throw new ArgumentException("Nothing to update: pass 'description_path' or 'summary'.");
+            throw new ArgumentException("Nothing to update: pass 'description_path', 'summary', 'header_path' or 'icon_path'.");
         }
 
         var editUrl = $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}/edit";
@@ -506,6 +514,39 @@ public sealed partial class ModDbAdapter
                 problems.Add("The ModDB form has no 'description' field. ModDB may have changed the page.");
             }
 
+            // The fingerprint leaves file inputs out, so every run checks the images again, the live one included.
+            var images = new List<ModDbFilePart>();
+            var imageData = new List<object>();
+            var warnings = new List<string>();
+            foreach (var (field, path) in imagePaths)
+            {
+                if (form.Fields.All(f => f.Name != field || f.Kind != "file"))
+                {
+                    problems.Add($"The ModDB edit form has no '{field}' file field. ModDB may have changed the page.");
+                    continue;
+                }
+
+                // The edit page may not state its own limits; the add-mod form's limits for the same field apply then.
+                var limit = FileLimit(form, field);
+                var limitsFrom = "edit form";
+                if (limit is null)
+                {
+                    limit = (ModImageMaxKb, ModImageExtensions);
+                    limitsFrom = "add-mod form (the edit form states none)";
+                }
+
+                var label = field == "icon" ? "icon" : "header image";
+                if (CheckImage(label, path, limit, problems) is { } info)
+                {
+                    images.Add(new ModDbFilePart(field, path));
+                    imageData.Add(ImageData(field, path, info, limit, limitsFrom));
+                    if (ImageAdvice(field, Path.GetFileName(path), info) is { } advice)
+                    {
+                        warnings.Add(advice);
+                    }
+                }
+            }
+
             ThrowIfProblems(problems);
 
             var current = (string Field) => form.Fields.FirstOrDefault(f => f.Name == Field)?.Values.FirstOrDefault() ?? string.Empty;
@@ -526,7 +567,8 @@ public sealed partial class ModDbAdapter
             Plan("summary", hasSummary ? summary : null);
 
             var modName = current("name");
-            var fields = string.Join(" and ", overrides.Select(o => o.Key));
+            var fields = string.Join(" and ",
+                overrides.Select(o => o.Key).Concat(images.Select(i => i.FieldName == "icon" ? "icon" : "header image")));
             var posted = WithOverrides(form.RoundTripValues(), overrides);
             // Names only, in post order, to compare with the browser's [...new FormData(document.forms.modsform).keys()].
             var data = new
@@ -537,6 +579,7 @@ public sealed partial class ModDbAdapter
                 changes,
                 description_diff = newDescription is null ? null : DiffData(TextDiff.Lines(
                     ModDbHtml.TextLines(current("description")), ModDbHtml.TextLines(newDescription))),
+                images = imageData,
                 round_trip_fields = posted.Select(p => p.Key).ToList()
             };
 
@@ -548,15 +591,16 @@ public sealed partial class ModDbAdapter
                     Action = action,
                     Success = true,
                     DryRun = true,
-                    Summary = overrides.Count == 0
+                    Summary = overrides.Count == 0 && images.Count == 0
                         ? $"[DRY RUN] Signed in to ModDB as '{member}'. Nothing would change on '{modName}': the page already has these values. form_sha256={fingerprint}"
                         : $"[DRY RUN] Signed in to ModDB as '{member}'. Would update the {fields} of '{modName}' through its edit form and send every other field back unchanged. " +
                           $"To apply, run again with dry_run=false and expected_form_sha256={fingerprint}.",
-                    Data = JsonSerializer.SerializeToElement(data)
+                    Data = JsonSerializer.SerializeToElement(data),
+                    Warnings = warnings
                 };
             }
 
-            if (overrides.Count == 0)
+            if (overrides.Count == 0 && images.Count == 0)
             {
                 return new SiteActionResult
                 {
@@ -569,8 +613,8 @@ public sealed partial class ModDbAdapter
                 };
             }
 
-            // The edit form's image inputs are sent as nothing, so the existing images stay.
-            var outcome = await PostFormAsync(session, form, posted, [], ct);
+            // Image inputs not being replaced are sent as nothing, so those images stay.
+            var outcome = await PostFormAsync(session, form, posted, images, ct);
             var reading = ReadPost(outcome, new PostWording(
                 Form: "edit form",
                 NothingDone: "Nothing was changed.",
@@ -579,12 +623,12 @@ public sealed partial class ModDbAdapter
                 CheckFor: string.Empty,
                 Thing: "change",
                 AfterCheck: "; if it changed, start from a new dry run"));
-            var warnings = new List<string>();
             if (reading.Failure is { } failure)
             {
                 // A refusal changed nothing. Any other unrecognized answer may hide a saved edit (ModDB answers
                 // some edits with a page the parser does not know), so read the form back before saying so.
-                if (outcome.Refused || !await EditSavedAsync(session, editUrl, overrides, ct))
+                // The form does not show which image is on the page, so an image upload cannot be confirmed that way.
+                if (outcome.Refused || images.Count > 0 || !await EditSavedAsync(session, editUrl, overrides, ct))
                 {
                     return Failed(failure, outcome.Errors, data);
                 }
@@ -1045,7 +1089,7 @@ public sealed partial class ModDbAdapter
         }
 
         var full = Path.GetFullPath(given);
-        return CheckFile("preview image", full, FileLimit(form, "logo"), problems) ? full : null;
+        return CheckImage("preview image", full, FileLimit(form, "logo"), problems) is null ? null : full;
     }
 
     /// <summary>Checks that a local file exists and fits the form's size and extension limits for its field.</summary>
@@ -1078,6 +1122,108 @@ public sealed partial class ModDbAdapter
 
         return ok;
     }
+
+    /// <summary>
+    /// Checks an image to upload: <see cref="CheckFile"/>, then its real format by its first bytes (gif, jpg or
+    /// png, whatever its name says) and that its width and height can be read. ModDB checks the content, so a
+    /// WebP file named .png would pass the extension check and then be refused as "not a valid image".
+    /// Returns what was read when the image is usable.
+    /// </summary>
+    private static ModDbImage.Info? CheckImage(string label, string path, (long MaxKb, IReadOnlyList<string> Extensions)? limit, List<string> problems)
+    {
+        var fileOk = CheckFile(label, path, limit, problems);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        var name = Path.GetFileName(path);
+        ModDbImage.Info info;
+        try
+        {
+            info = ModDbImage.Read(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            problems.Add($"The {label} '{name}' could not be read: {ex.Message}");
+            return null;
+        }
+
+        if (!info.Accepted)
+        {
+            problems.Add(
+                $"The {label} '{name}' is {ModDbImage.Describe(info.Format)}, whatever its file name says. " +
+                "ModDB takes gif, jpg and png only and would refuse it as not a valid image. Convert it to jpg or png first.");
+            return null;
+        }
+
+        if (!info.HasSize)
+        {
+            problems.Add(
+                $"The {label} '{name}' starts like a {info.Format} file, but its width and height could not be read. " +
+                "It may be cut short or damaged, and ModDB would refuse it.");
+            return null;
+        }
+
+        if (limit is { Extensions.Count: > 0 } l
+            && !l.Extensions.Any(e => SameImageFormat(e.TrimStart('.'), info.Format!)))
+        {
+            problems.Add($"The {label} '{name}' is a {info.Format} image, which ModDB does not accept here. Allowed: {string.Join(", ", l.Extensions)}.");
+            return null;
+        }
+
+        return fileOk ? info : null;
+    }
+
+    /// <summary>What a dry run reports for an image it would upload.</summary>
+    private static object ImageData(
+        string field, string path, ModDbImage.Info info, (long MaxKb, IReadOnlyList<string> Extensions)? limit, string limitsFrom) => new
+    {
+        field,
+        file = Path.GetFileName(path),
+        format = info.Format,
+        width = info.Width,
+        height = info.Height,
+        bytes = new FileInfo(path).Length,
+        max_bytes = limit is { MaxKb: > 0 } l ? l.MaxKb * 1024 : (long?)null,
+        allowed_types = limit?.Extensions,
+        limits_from = limit is null ? null : limitsFrom
+    };
+
+    /// <summary>
+    /// A warning when an icon or header is off ModDB's stated sizes (icon 64x64 or larger, header 950x150).
+    /// These are recommendations, not limits the form enforces, so they never stop the upload.
+    /// </summary>
+    private static string? ImageAdvice(string field, string name, ModDbImage.Info info)
+    {
+        var (w, h) = (info.Width, info.Height);
+        if (field == "icon" && (w < 64 || h < 64))
+        {
+            return $"The icon '{name}' is {w}x{h}. ModDB asks for an icon of 64x64 or larger.";
+        }
+
+        if (field == "header")
+        {
+            const double recommended = 950.0 / 150.0;
+            var ratio = (double)w / h;
+            if (Math.Abs(ratio - recommended) / recommended > 0.02)
+            {
+                return $"The header '{name}' is {w}x{h}, a {ratio:0.##}:1 shape. ModDB recommends 950x150 (about 6.33:1), " +
+                       "so the page may crop or stretch it.";
+            }
+
+            if (w < 950)
+            {
+                return $"The header '{name}' is {w}x{h}, smaller than the 950x150 ModDB recommends, so it may look soft on the page.";
+            }
+        }
+
+        return null;
+    }
+
+    private static bool SameImageFormat(string extension, string format) =>
+        string.Equals(extension, format, StringComparison.OrdinalIgnoreCase)
+        || (format == "jpg" && string.Equals(extension, "jpeg", StringComparison.OrdinalIgnoreCase));
 
     private static void CheckArchiveUrl(string archiveUrl, List<string> problems)
     {
@@ -1170,7 +1316,16 @@ public sealed partial class ModDbAdapter
         return sb.ToString();
     }
 
-    private static string MediaTypeFor(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    /// <summary>The image's media type by its content, falling back to its extension for anything else.</summary>
+    private static string MediaTypeFor(string path) => ModDbImage.DetectFile(path) switch
+    {
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "gif" => "image/gif",
+        _ => MediaTypeByExtension(path)
+    };
+
+    private static string MediaTypeByExtension(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
         ".png" => "image/png",
         ".jpg" or ".jpeg" => "image/jpeg",
