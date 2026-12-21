@@ -104,21 +104,23 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
         new()
         {
             Name = "update_mod_page",
-            Description = "Edit a ModDB mod's description and summary through its edit form, as the signed-in member (needs MODDB_FREEMAN_COOKIE). The form is posted back whole with only those two fields changed. A dry run reads the form and returns form_sha256, a fingerprint of every editable field, and the before and after of each field it would change. A live run needs that value as expected_form_sha256 and stops if the page changed since, so edits made on the website are never overwritten unseen. Images are left as they are.",
+            Description = "Edit a ModDB mod's description, summary, header image and icon through its edit form, as the signed-in member (needs MODDB_FREEMAN_COOKIE). The form is posted back whole with only the fields you pass changed. A dry run reads the form and returns form_sha256, a fingerprint of every editable field, the before and after of each text field it would change, and each new image's real format, size and dimensions. A live run needs that value as expected_form_sha256 and stops if the page changed since, so edits made on the website are never overwritten unseen. It checks the images again before posting. The logo and any image you do not pass stay as they are.",
             IsMutating = true,
             SupportsDryRun = true,
             Parameters =
             [
                 new() { Name = "mod_slug", Type = "string", Required = true, Description = "ModDB mod slug." },
-                new() { Name = "description_path", Type = "string", Required = false, Description = "Path to a Markdown file; it is converted to the HTML ModDB accepts. HTML tags in it are refused, since ModDB would show them as text. Give this or 'summary' (or both)." },
+                new() { Name = "description_path", Type = "string", Required = false, Description = "Path to a Markdown file; it is converted to the HTML ModDB accepts. HTML tags in it are refused, since ModDB would show them as text. Give at least one of description_path, summary, header_path and icon_path." },
                 new() { Name = "summary", Type = "string", Required = false, Description = "Plain-text summary, 50 to 1000 characters. Omit to leave it as it is." },
+                new() { Name = "header_path", Type = "string", Required = false, Description = "New header image for the top of the page: gif, jpg or png by content, up to 1 MB, 950x150 recommended (1900x300 has the same shape). Omit to keep the current header." },
+                new() { Name = "icon_path", Type = "string", Required = false, Description = "New icon: gif, jpg or png by content, up to 1 MB, 64x64 or larger. Omit to keep the current icon." },
                 new() { Name = "expected_form_sha256", Type = "string", Required = false, Description = "form_sha256 from the dry run you reviewed. Required when dry_run is false." }
             ]
         },
         new()
         {
             Name = "create_mod_page",
-            Description = "Register a new mod page on ModDB through its add-mod form, as the signed-in member (needs MODDB_FREEMAN_COOKIE). A dry run reads the form, looks the game up with ModDB's own game search, checks every value and image against the form's limits, and refuses when you already have a mod with the same name. It sends nothing. New mod pages wait for ModDB staff approval before they appear publicly.",
+            Description = "Register a new mod page on ModDB through its add-mod form, as the signed-in member (needs MODDB_FREEMAN_COOKIE). A dry run reads the form, looks the game up with ModDB's own game search, checks every value and image against the form's limits (images by their content: gif, jpg or png), and refuses when you already have a mod with the same name. It sends nothing. New mod pages wait for ModDB staff approval before they appear publicly.",
             IsMutating = true,
             SupportsDryRun = true,
             Parameters =
@@ -143,7 +145,7 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
         new()
         {
             Name = "add_images",
-            Description = "Add images to a ModDB mod's image gallery through its image form, one post per image, as the signed-in member (needs MODDB_FREEMAN_COOKIE). A dry run checks every file and title and lists what it would add. It skips images whose title the gallery already has, so a rerun does not add them twice.",
+            Description = "Add images to a ModDB mod's image gallery through its image form, one post per image, as the signed-in member (needs MODDB_FREEMAN_COOKIE). A dry run checks every file and title and lists what it would add. Each file must be a gif, jpg or png by its content, not only its name: a WebP file named .png is refused. It skips images whose title the gallery already has, so a rerun does not add them twice.",
             IsMutating = true,
             SupportsDryRun = true,
             Parameters =

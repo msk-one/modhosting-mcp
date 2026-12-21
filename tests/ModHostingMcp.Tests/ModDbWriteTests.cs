@@ -115,7 +115,7 @@ public sealed class ModDbWriteTests : IDisposable
     private string Preview()
     {
         var path = Path.Combine(_dir, "preview.png");
-        File.WriteAllBytes(path, [0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4]);
+        File.WriteAllBytes(path, TestImages.Png(1024, 768));
         return path;
     }
 
@@ -1081,6 +1081,233 @@ public sealed class ModDbWriteTests : IDisposable
             ],
             names);
         Assert.DoesNotContain(res.Data!.Value.GetRawText(), "multiplayer, rpg");
+    }
+
+    // ---- update_mod_page: header and icon ----
+
+    private string Header(string name = "header.png", byte[]? bytes = null) =>
+        TestImages.Write(_dir, name, bytes ?? TestImages.Png(1900, 300));
+
+    /// <summary>The edit form with ids on its image inputs and the given validateFile lines, as the add form has them.</summary>
+    private static string EditFormWithImageLimits(string hash, string script) =>
+        EditForm(hash, h => h
+            .Replace("<input type=\"file\" name=\"icon\">", "<input type=\"file\" name=\"icon\" id=\"modsicon\">", StringComparison.Ordinal)
+            .Replace("<input type=\"file\" name=\"header\">", "<input type=\"file\" name=\"header\" id=\"modsheader\">", StringComparison.Ordinal)
+            .Replace("</script>", script + "\n</script>", StringComparison.Ordinal));
+
+    [Fact]
+    public async Task UpdatePage_DryRun_HeaderOnly_ReportsTheImageAndSendsNothing()
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, header_path = Header() }, dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Empty(fake.Posts);
+        Assert.Contains("header image", res.Summary);
+        Assert.Contains(FormSha(res), res.Summary);
+        Assert.Empty(res.Warnings);
+        Assert.Empty(res.Data!.Value.GetProperty("changes").EnumerateArray());
+        var image = Assert.Single(res.Data!.Value.GetProperty("images").EnumerateArray().ToList());
+        Assert.Equal("header", image.GetProperty("field").GetString());
+        Assert.Equal("header.png", image.GetProperty("file").GetString());
+        Assert.Equal("png", image.GetProperty("format").GetString());
+        Assert.Equal(1900, image.GetProperty("width").GetInt32());
+        Assert.Equal(300, image.GetProperty("height").GetInt32());
+        Assert.Equal(1024 * 1024, image.GetProperty("max_bytes").GetInt64());
+        Assert.StartsWith("add-mod form", image.GetProperty("limits_from").GetString());
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_UsesTheEditFormsOwnLimitsWhenItStatesThem()
+    {
+        var fake = new FakeEdit
+        {
+            EditPage = EditFormWithImageLimits(HashA, "$(\"#modsheader\").validateFile(2048, \"gif|jpg|jpeg|png\");")
+        };
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, header_path = Header() }, dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        var image = res.Data!.Value.GetProperty("images")[0];
+        Assert.Equal(2048 * 1024, image.GetProperty("max_bytes").GetInt64());
+        Assert.Equal("edit form", image.GetProperty("limits_from").GetString());
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_ImageOverTheFormsLimits_IsRefused()
+    {
+        var fake = new FakeEdit
+        {
+            EditPage = EditFormWithImageLimits(HashA, "$(\"#modsicon\").validateFile(1, \"gif\");")
+        };
+        var icon = TestImages.Write(_dir, "icon.png", [.. TestImages.Png(256, 256), .. new byte[2048]]);
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, icon_path = icon }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("at most 1,024 bytes", res.Summary);
+        Assert.Contains("Allowed: gif", res.Summary);
+        Assert.Empty(fake.Posts);
+    }
+
+    [Theory]
+    [InlineData("header.png")]
+    [InlineData("header.jpg")]
+    public async Task UpdatePage_DryRun_WebPUnderAnImageName_IsRefused(string name)
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, header_path = Header(name, TestImages.WebP()) }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("Nothing was sent", res.Summary);
+        Assert.Contains("WebP", res.Summary);
+        Assert.Contains(name, res.Summary);
+        Assert.Contains("gif, jpg and png", res.Summary);
+        Assert.Empty(fake.Posts);
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_OddHeaderShapeAndSmallIcon_WarnButPass()
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new
+            {
+                mod_slug = Slug,
+                header_path = Header("header.jpg", TestImages.Jpeg(1280, 720)),
+                icon_path = TestImages.Write(_dir, "icon.gif", TestImages.Gif(32, 32))
+            },
+            dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Contains(res.Warnings, w => w.Contains("1280x720", StringComparison.Ordinal) && w.Contains("950x150", StringComparison.Ordinal));
+        Assert.Contains(res.Warnings, w => w.Contains("32x32", StringComparison.Ordinal) && w.Contains("64x64", StringComparison.Ordinal));
+        Assert.Contains("header image", res.Summary);
+        Assert.Contains("icon", res.Summary);
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_FormWithoutTheFileField_IsRefused()
+    {
+        var fake = new FakeEdit
+        {
+            EditPage = EditForm(HashA, h => h.Replace("<input type=\"file\" name=\"header\">", "", StringComparison.Ordinal))
+        };
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, header_path = Header() }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("no 'header' file field", res.Summary);
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_Header_PostsTheFileAndEveryOtherFieldUnchanged()
+    {
+        var fake = new FakeEdit();
+        var form = ParsedEditForm(EditForm(HashA));
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, header_path = Header(), expected_form_sha256 = form.Fingerprint() }, dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Contains("header image", res.Summary);
+        var post = Assert.Single(fake.Posts);
+        Assert.Equal(
+            form.RoundTripValues().Select(p => (p.Key, p.Value)).ToList(),
+            post.Where(p => p.FileName is null).Select(p => (p.Name, p.Value!)).ToList());
+        var file = Assert.Single(post, p => p.FileName is not null);
+        Assert.Equal(("header", "header.png"), (file.Name, file.FileName));
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_HeaderWithoutFingerprint_IsRefused()
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, header_path = Header() }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("expected_form_sha256", res.Summary);
+        Assert.Empty(fake.Handler.Calls);
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_HeaderWithStaleFingerprint_IsRefused()
+    {
+        var older = ParsedEditForm(EditForm(HashA, h => h.Replace("multiplayer, rpg", "multiplayer", StringComparison.Ordinal))).Fingerprint();
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, header_path = Header(), expected_form_sha256 = older }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("changed since the dry run", res.Summary);
+        Assert.Empty(fake.Posts);
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_ImageSwappedForWebPAfterTheDryRun_IsRefused()
+    {
+        // The fingerprint covers the form, not the file, so the live run checks the image again.
+        var fake = new FakeEdit();
+        var path = Header();
+        var dry = await UpdatePage(Adapter(fake.Handler), new { mod_slug = Slug, header_path = path }, dryRun: true);
+        File.WriteAllBytes(path, TestImages.WebP());
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, header_path = path, expected_form_sha256 = FormSha(dry) }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("WebP", res.Summary);
+        Assert.Empty(fake.Posts);
+    }
+
+    [Fact]
+    public async Task UpdatePage_Live_UnrecognizedAnswerToAnImageUpload_AsksToCheckThePage()
+    {
+        // Reading the form back cannot show which header the page has, so the result stays unconfirmed.
+        var fake = new FakeEdit { PostResponse = () => Html(EditForm(HashB)) };
+        var sha = ParsedEditForm(fake.EditPage).Fingerprint();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, header_path = Header(), expected_form_sha256 = sha }, dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Single(fake.Posts);
+        Assert.Contains($"{Base}/mods/{Slug}", res.Summary);
+        Assert.Contains("before running again", res.Summary);
+        Assert.Equal(1, fake.Handler.Calls.Count(c => c.Method == HttpMethod.Get && c.Url.EndsWith(EditPath, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Publish_DryRun_PreviewImageThatIsWebP_IsRefused()
+    {
+        var fake = new FakeModDb();
+        var path = TestImages.Write(_dir, "release-shot.png", TestImages.WebP());
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.PreviewImagePath = path), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("WebP", res.Summary);
+        Assert.Empty(fake.FormPosts);
+    }
+
+    [Fact]
+    public async Task Changelog_DryRun_PreviewImageThatIsWebP_IsRefused()
+    {
+        var fake = new FakeNews();
+        var path = TestImages.Write(_dir, "news.jpg", TestImages.WebP());
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(ChangelogRequest(preview: path), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("WebP", res.Summary);
+        Assert.DoesNotContain(fake.Handler.Calls, c => c.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task Publish_Live_LabelsThePreviewByItsContentNotItsName()
+    {
+        var fake = new FakeModDb();
+        var path = TestImages.Write(_dir, "preview.jpg", TestImages.Png(1024, 768));
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(Request(b => b.PreviewImagePath = path), dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        var raw = Assert.Single(fake.FormPostBodies)!;
+        var logoPart = Assert.Single(raw.Split("--"), p => p.Contains("name=\"logo\"", StringComparison.Ordinal));
+        Assert.Contains("filename=\"preview.jpg\"", logoPart);
+        Assert.Contains("Content-Type: image/png", logoPart);
     }
 
     [Fact]

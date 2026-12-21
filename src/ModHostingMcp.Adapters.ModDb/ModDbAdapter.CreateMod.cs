@@ -164,12 +164,9 @@ public sealed partial class ModDbAdapter
 
             var logo = Path.GetFullPath(logoPath);
             var images = new List<ModDbFilePart>();
-            if (CheckFile("logo", logo, FileLimit(form, "logo"), problems))
-            {
-                images.Add(new ModDbFilePart("logo", logo));
-            }
-
-            foreach (var (field, path) in new[] { ("icon", iconPath), ("header", headerPath) })
+            var imageData = new List<object>();
+            var imageWarnings = new List<string>();
+            foreach (var (field, path) in new[] { ("logo", (string?)logo), ("icon", iconPath), ("header", headerPath) })
             {
                 if (path is null)
                 {
@@ -177,9 +174,14 @@ public sealed partial class ModDbAdapter
                 }
 
                 var full = Path.GetFullPath(path);
-                if (CheckFile(field, full, FileLimit(form, field), problems))
+                if (CheckImage(field, full, FileLimit(form, field), problems) is { } info)
                 {
                     images.Add(new ModDbFilePart(field, full));
+                    imageData.Add(ImageData(field, full, info, FileLimit(form, field), "add-mod form"));
+                    if (ImageAdvice(field, Path.GetFileName(full), info) is { } advice)
+                    {
+                        imageWarnings.Add(advice);
+                    }
                 }
             }
 
@@ -233,7 +235,7 @@ public sealed partial class ModDbAdapter
                 release_date = date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 homepage,
                 tags,
-                images = images.Select(i => new { field = i.FieldName, file = Path.GetFileName(i.Path) }).ToList(),
+                images = imageData,
                 round_trip_fields = posted.Select(p => p.Key).ToList(),
                 check_url = myModsUrl
             };
@@ -249,7 +251,8 @@ public sealed partial class ModDbAdapter
                     Summary = $"[DRY RUN] Signed in to ModDB as '{member}'. Would register '{name}' for {game.Value.Name} through the add-mod form, " +
                               $"with {images.Count} image(s). New mod pages wait for ModDB staff approval before they appear publicly. " +
                               "To apply, run again with dry_run=false.",
-                    Data = JsonSerializer.SerializeToElement(data)
+                    Data = JsonSerializer.SerializeToElement(data),
+                    Warnings = imageWarnings
                 };
             }
 
@@ -268,7 +271,7 @@ public sealed partial class ModDbAdapter
 
             var slug = SlugAfter(outcome.FinalUrl, "mods");
             var webUrl = slug is null ? myModsUrl : $"{_options.BaseUrl}/mods/{Uri.EscapeDataString(slug)}";
-            var warnings = new List<string>();
+            var warnings = new List<string>(imageWarnings);
             if (reading.AwaitingWarning is { } awaiting)
             {
                 warnings.Add(awaiting);

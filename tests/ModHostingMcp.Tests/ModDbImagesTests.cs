@@ -84,7 +84,7 @@ public sealed class ModDbImagesTests : IDisposable
     private string Image(string name)
     {
         var path = Path.Combine(_dir, name);
-        File.WriteAllBytes(path, [0xFF, 0xD8, 0xFF, 1, 2, 3]);
+        File.WriteAllBytes(path, TestImages.ForName(name));
         return path;
     }
 
@@ -177,5 +177,43 @@ public sealed class ModDbImagesTests : IDisposable
         Assert.False(res.Success);
         Assert.Contains("MODDB_FREEMAN_COOKIE", res.Summary);
         Assert.Empty(handler.Calls);
+    }
+
+    [Theory]
+    [InlineData("shot.png")]
+    [InlineData("shot.jpg")]
+    public async Task AddImages_DryRun_WebPUnderAnImageName_IsRefused(string name)
+    {
+        var site = new FakeSite();
+        var webp = TestImages.Write(_dir, name, TestImages.WebP());
+        var args = JsonSerializer.SerializeToElement(new
+        {
+            mod_slug = "my-mod",
+            images = new[]
+            {
+                new { path = Image("ok.jpg"), title = "Bridge", description = "" },
+                new { path = webp, title = "Portal", description = "" }
+            }
+        });
+        var res = await Adapter(site.Handler).ExecuteActionAsync("add_images", args, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("Nothing was sent", res.Summary);
+        Assert.Contains($"'{name}' is a WebP image", res.Summary);
+        Assert.DoesNotContain("ok.jpg", res.Summary);
+        Assert.Empty(site.Posts);
+    }
+
+    [Fact]
+    public async Task AddImages_DryRun_ImageThatIsNotAnImage_IsRefused()
+    {
+        var site = new FakeSite();
+        var text = TestImages.Write(_dir, "notes.png", "just some text"u8.ToArray());
+        var args = JsonSerializer.SerializeToElement(new { mod_slug = "my-mod", images = new[] { new { path = text, title = "Notes" } } });
+        var res = await Adapter(site.Handler).ExecuteActionAsync("add_images", args, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("not a gif, jpg or png image", res.Summary);
+        Assert.Empty(site.Posts);
     }
 }

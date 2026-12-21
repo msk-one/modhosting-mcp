@@ -130,11 +130,12 @@ The shared tools read one `mod-manifest.json` that describes the mod and where i
 | | Nexus Mods (`nexusmods`) | ModDB (`moddb`) |
 | --- | --- | --- |
 | Read a mod and its files | API v1, GraphQL v2 and API v3 | Public pages and RSS feeds |
-| Create a mod page | Kit for the website form | Kit for the website form |
+| Create a mod page | Kit for the website form | Add-mod form, with `create_mod_page` |
 | Upload files and versions | API v3: single-part up to 100 MiB, multipart above | New file entry through the web form; release kit without `MODDB_FREEMAN_COOKIE` |
 | Changelogs | API v3 | News article through the web form; kit without `MODDB_FREEMAN_COOKIE` |
 | Page description and summary | Read, diff and publish through API v3 | Edit form, with `update_mod_page` |
-| Gallery images | Read through API v3; uploads are web-only | Not supported |
+| Page header and icon | Not supported | Edit form, with `update_mod_page` |
+| Gallery images | Read through API v3; uploads are web-only | Image form, with `add_images` |
 
 An AI client calls these through `run_site_action`, with the site, the action and its parameters as JSON, and `list_site_actions` lists the parameters. The client CLI's `action` command does the same from a terminal.
 
@@ -160,7 +161,7 @@ An AI client calls these through `run_site_action`, with the site, the action an
 | --- | --- |
 | `parse_mod_page` | Reads a mod page's public details |
 | `list_rss_updates` | Reads a mod's downloads or news RSS feed |
-| `update_mod_page` | Edits the mod's description (from a Markdown file) and summary through its edit form. Needs `MODDB_FREEMAN_COOKIE` |
+| `update_mod_page` | Edits the mod's description (from a Markdown file), summary, header image and icon through its edit form. Needs `MODDB_FREEMAN_COOKIE` |
 | `prepare_release_kit` | Checks an archive and builds the kit for the upload form. This is what `publish_release` and `update_changelog` write when `MODDB_FREEMAN_COOKIE` is not set |
 | `validate_archive` | Checks an archive against ModDB's format and size advice and hashes it |
 
@@ -201,7 +202,7 @@ ModDB has no public write API. With `MODDB_FREEMAN_COOKIE` set, `publish_release
 * `update_changelog` posts the changelog as a News article. It needs a preview image too, and takes it only from `preview_image_path`.
 * `create_mod_page` (site action) registers a new mod page through ModDB's add-mod form: name, summary, game, genre, theme, players, release state, homepage, tags, description, logo, icon and header. It looks the game up with ModDB's own game search, so pass the game's name as ModDB lists it or its numeric id, and it refuses when you already have a mod with the same name. ModDB keeps a new page as a draft until it has 5 images and you press Go Live on the page, which sends it to ModDB staff for approval.
 * `add_images` (site action) adds images to a mod's gallery, one post per image with its own title and description. It skips titles the gallery already has, so a rerun does not add an image twice.
-* `update_mod_page` posts the mod's edit form back whole with only the description and summary changed. The dry run returns `form_sha256`, and a live run needs it back as `expected_form_sha256`. If the page changed in between, nothing is sent. Images stay as they are.
+* `update_mod_page` posts the mod's edit form back whole with only the fields you pass changed: `description_path`, `summary`, `header_path` and `icon_path`. The dry run returns `form_sha256`, and a live run needs it back as `expected_form_sha256`. If the page changed in between, nothing is sent. The logo and any image you don't pass stay as they are.
 
 ModDB staff may review new files, articles and edits before they show publicly. The result then says it is awaiting authorisation.
 
@@ -222,7 +223,9 @@ Without the cookie, `publish_release` and `update_changelog` write the kit descr
 #### Before you post to ModDB
 
 * `update_mod_page` takes Markdown only. It refuses a description file with HTML tags, because ModDB would show the tags as text. HTML inside a code block or a code span is fine. The dry run's `description_diff` lists the changed lines as plain text.
-* When ModDB's answer to an edit isn't one `update_mod_page` recognizes, it reads the edit form back. If the form holds the new values, the update counts as saved and the result notes it. If not, the result asks you to check the page before running again.
+* When ModDB's answer to an edit isn't one `update_mod_page` recognizes, it reads the edit form back. If the form holds the new values, the update counts as saved and the result notes it. If not, the result asks you to check the page before running again. The form doesn't show which header or icon the page has, so after a new image the result always asks you to check.
+* Every image upload is checked by its content, not its file name. That covers `add_images`, the logo, icon and header of `create_mod_page`, the header and icon of `update_mod_page`, and the preview image of `publish_release` and `update_changelog`. The dry run refuses anything that isn't a gif, jpg or png, such as a WebP screenshot saved as `.png`, which ModDB would otherwise refuse on the live run as not a valid image. Convert those to jpg or png first.
+* The dry runs of `create_mod_page` and `update_mod_page` report each image's format, width, height and size, and the limits they checked it against. ModDB's edit form may not state its own limits for the header and icon, so `update_mod_page` then uses the add-mod form's (1 MB, gif, jpg or png) and says so in `limits_from`. A header that isn't 950x150 or the same shape (1900x300 is), or an icon under 64x64, gets a warning but is not refused.
 * `update_changelog` has a `release` parameter for ModDB news: `everywhere` (the default, which includes ModDB's homepage) or `linked_pages` (only the pages the article links, such as the mod's page). ModDB refuses a post released everywhere unless it has 2 or more images, so the dry run counts the images in the changelog's Markdown. Add them as `![alt text](https://...)`, or use `linked_pages`.
 * `publish_release` takes `file_description` for the file's summary on ModDB and its description on Nexus Mods. Without it, the manifest's `summary` is used.
 * On ModDB, the Download button on a mod page picks its file by itself. No form setting or tool chooses it, and it can keep showing an archived file after a newer one is live. ModHosting MCP never archives ModDB files, because archiving asks for a reason on the website and undoing it can need ModDB staff. On Nexus Mods, an upload archives the version it replaces by default.

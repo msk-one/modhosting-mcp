@@ -84,7 +84,7 @@ public sealed class ModDbCreateModTests : IDisposable
     private string Image(string name)
     {
         var path = Path.Combine(_dir, name);
-        File.WriteAllBytes(path, [0xFF, 0xD8, 0xFF, 1, 2, 3]);
+        File.WriteAllBytes(path, TestImages.ForName(name));
         return path;
     }
 
@@ -279,5 +279,34 @@ public sealed class ModDbCreateModTests : IDisposable
         Assert.False(res.Success);
         Assert.Contains("MODDB_FREEMAN_COOKIE", res.Summary);
         Assert.Empty(handler.Calls);
+    }
+
+    [Fact]
+    public async Task CreateMod_DryRun_WebPHeader_IsRefused()
+    {
+        var site = new FakeSite();
+        var header = TestImages.Write(_dir, "header.png", TestImages.WebP());
+        var res = await Adapter(site.Handler).ExecuteActionAsync("create_mod_page", Args(a => a["header_path"] = header), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("'header.png' is a WebP image", res.Summary);
+        Assert.Empty(site.Posts);
+    }
+
+    [Fact]
+    public async Task CreateMod_DryRun_ReportsEachImagesFormatAndSize()
+    {
+        var site = new FakeSite();
+        var header = TestImages.Write(_dir, "header.jpg", TestImages.Jpeg(1900, 300));
+        var res = await Adapter(site.Handler).ExecuteActionAsync("create_mod_page", Args(a => a["header_path"] = header), dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        var images = res.Data!.Value.GetProperty("images").EnumerateArray().ToList();
+        Assert.Equal(["logo", "icon", "header"], images.Select(i => i.GetProperty("field").GetString()).ToList());
+        var h = images[2];
+        Assert.Equal("jpg", h.GetProperty("format").GetString());
+        Assert.Equal(1900, h.GetProperty("width").GetInt32());
+        Assert.Equal(300, h.GetProperty("height").GetInt32());
+        Assert.Empty(res.Warnings);
     }
 }
