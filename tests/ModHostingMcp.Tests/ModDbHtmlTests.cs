@@ -215,4 +215,15 @@ public sealed class ModDbHtmlTests
         Assert.Contains("cloud and datacenter", message);
         Assert.Contains("home or office connection", message);
     }
+
+    [Theory]
+    [InlineData("<p>Links are all https://, so they work.</p>", true)]
+    [InlineData("<p>Links start with <strong>https://</strong> now.</p>", true)]
+    [InlineData("<p>It ends with http://</p>", true)]
+    [InlineData("<p>See https://docs.example.test/page, or http://localhost:80.</p>", false)]
+    [InlineData("<p>Links use https now.</p>", false)]
+    [InlineData("<p>Type <code>https://</code> first.</p>", false)]
+    [InlineData("<p><a href=\"https://example.test\">https://</a></p>", false)]
+    public void HasLinkStartWithNoAddress_FindsBareSchemesInVisibleText(string html, bool expected) =>
+        Assert.Equal(expected, ModDbHtml.HasLinkStartWithNoAddress(html));
 }

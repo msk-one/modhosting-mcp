@@ -86,6 +86,23 @@ public static class ModDbHtml
             .ToList();
     }
 
+    /// <summary>
+    /// True when the visible text has "https://" or "http://" with no address after it. ModDB makes a link of it
+    /// when it shows the page, and since the link has no address the words disappear. Text already inside a link
+    /// or in code is left out.
+    /// </summary>
+    public static bool HasLinkStartWithNoAddress(string html)
+    {
+        if (string.IsNullOrWhiteSpace(html)) return false;
+
+        var doc = new HtmlDocument();
+        doc.LoadHtml(html);
+        return doc.DocumentNode.Descendants()
+            .Where(n => n.NodeType == HtmlNodeType.Text && !n.Ancestors().Any(a => a.Name is "a" or "code" or "pre"))
+            .Any(n => System.Text.RegularExpressions.Regex.IsMatch(
+                WebUtility.HtmlDecode(n.InnerText), @"\bhttps?://(?![\p{L}\p{N}\[])", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+    }
+
     /// <summary>Counts the images a Markdown text links, as ModDB counts them in a news article.</summary>
     public static int ImageCount(string markdown)
     {

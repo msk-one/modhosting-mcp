@@ -129,6 +129,18 @@ public sealed class ModDbCreateModTests : IDisposable
     }
 
     [Fact]
+    public async Task CreateMod_DryRun_RefusesALinkStartWithNoAddress()
+    {
+        var site = new FakeSite();
+        var path = Path.Combine(_dir, "bare-link.md");
+        File.WriteAllText(path, "Join links are all https://, so they are clickable.");
+        var res = await Adapter(site.Handler).ExecuteActionAsync("create_mod_page", Args(a => a["description_path"] = path), dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("empty link", res.Summary);
+    }
+
+    [Fact]
     public async Task CreateMod_DryRun_ResolvesEverythingAndPostsNothing()
     {
         var site = new FakeSite();

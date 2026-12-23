@@ -85,6 +85,7 @@ public sealed partial class ModDbAdapter
             var description = string.IsNullOrWhiteSpace(request.ChangelogMarkdown)
                 ? string.Empty
                 : ModDbHtml.FromMarkdown(request.ChangelogMarkdown);
+            CheckLinkStarts("changelog", description, problems);
 
             var category = ResolveFileCategory(form, request.Category, problems);
             CheckText(form, "name", name, FileNameMaxLength, problems,
@@ -261,6 +262,8 @@ public sealed partial class ModDbAdapter
             {
                 problems.Add("The changelog is empty; ModDB requires an article description.");
             }
+
+            CheckLinkStarts("changelog", description, problems);
 
             var preview = CheckPreviewImage(request.PreviewImagePath, form, problems, manifestApplies: false);
             var release = ResolveNewsRelease(form, request.Release, markdown, problems);
@@ -481,27 +484,9 @@ public sealed partial class ModDbAdapter
             string? newDescription = null;
             if (descriptionPath is not null)
             {
-                var full = Path.GetFullPath(descriptionPath);
-                if (!File.Exists(full))
-                {
-                    problems.Add($"The description file '{full}' does not exist.");
-                }
-                else
-                {
-                    var markdown = await File.ReadAllTextAsync(full, ct);
-                    if (string.IsNullOrWhiteSpace(markdown))
-                    {
-                        problems.Add($"The description file '{full}' is empty.");
-                    }
-                    else if (HtmlInMarkdown(full, markdown, action) is { } html)
-                    {
-                        problems.Add(html);
-                    }
-                    else
-                    {
-                        newDescription = ModDbHtml.FromMarkdown(markdown);
-                    }
-                }
+                newDescription = await ReadDescriptionAsync(descriptionPath, action, problems, ct) is { } markdown
+                    ? ModDbHtml.FromMarkdown(markdown)
+                    : null;
             }
 
             if (hasSummary)
@@ -628,7 +613,7 @@ public sealed partial class ModDbAdapter
                 // A refusal changed nothing. Any other unrecognized answer may hide a saved edit (ModDB answers
                 // some edits with a page the parser does not know), so read the form back before saying so.
                 // The form does not show which image is on the page, so an image upload cannot be confirmed that way.
-                if (outcome.Refused || images.Count > 0 || !await EditSavedAsync(session, editUrl, overrides, ct))
+                if (outcome.Refused || images.Count > 0 || !await EditSavedAsync(session, editUrl, ModFormName, overrides, ct))
                 {
                     return Failed(failure, outcome.Errors, data);
                 }
@@ -687,12 +672,12 @@ public sealed partial class ModDbAdapter
     /// still asks the user to check.
     /// </summary>
     private async Task<bool> EditSavedAsync(
-        ModDbSession session, string editUrl, IReadOnlyList<KeyValuePair<string, string>> sent, CancellationToken ct)
+        ModDbSession session, string editUrl, string formName, IReadOnlyList<KeyValuePair<string, string>> sent, CancellationToken ct)
     {
         ModDbForm form;
         try
         {
-            form = await LoadFormAsync(session, editUrl, ModFormName, "read the edit form back", ct);
+            form = await LoadFormAsync(session, editUrl, formName, "read the edit form back", ct);
         }
         catch (Exception ex) when (ex is ModDbWriteException or ModDbChallengeException or HttpRequestException
                                    || (ex is OperationCanceledException && !ct.IsCancellationRequested))
