@@ -119,6 +119,21 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
         },
         new()
         {
+            Name = "update_news_article",
+            Description = "Edit the text or summary of a news article already on ModDB, such as one update_changelog posted, through its edit form as the signed-in member (needs MODDB_FREEMAN_COOKIE). The form is posted back whole with only those fields changed, so the title, address, tags, links and preview image stay. A dry run returns form_sha256, the changed lines and each changed field before and after. A live run needs that value as expected_form_sha256 and stops if the article changed since.",
+            IsMutating = true,
+            SupportsDryRun = true,
+            Parameters =
+            [
+                new() { Name = "mod_slug", Type = "string", Required = true, Description = "ModDB mod slug." },
+                new() { Name = "article_slug", Type = "string", Required = true, Description = "The article's slug: the part of its address after /news/. update_changelog returns it as the resource id." },
+                new() { Name = "description_path", Type = "string", Required = false, Description = "Path to a Markdown file with the article's whole new text; it is converted to the HTML ModDB accepts. HTML tags in it are refused. Give at least one of description_path and summary." },
+                new() { Name = "summary", Type = "string", Required = false, Description = "Plain-text summary, within the form's limits. Omit it and a summary cut from the article's text is cut again from the new text; one written by hand stays as it is." },
+                new() { Name = "expected_form_sha256", Type = "string", Required = false, Description = "form_sha256 from the dry run you reviewed. Required when dry_run is false." }
+            ]
+        },
+        new()
+        {
             Name = "create_mod_page",
             Description = "Register a new mod page on ModDB through its add-mod form, as the signed-in member (needs MODDB_FREEMAN_COOKIE). A dry run reads the form, looks the game up with ModDB's own game search, checks every value and image against the form's limits (images by their content: gif, jpg or png), and refuses when you already have a mod with the same name. It sends nothing. New mod pages wait for ModDB staff approval before they appear publicly.",
             IsMutating = true,
@@ -544,6 +559,9 @@ public sealed partial class ModDbAdapter : IModSiteAdapter
 
             case "update_mod_page":
                 return await UpdateModPageAsync(parameters, dryRun, ct);
+
+            case "update_news_article":
+                return await UpdateNewsArticleAsync(parameters, dryRun, ct);
 
             case "create_mod_page":
                 return await CreateModPageAsync(parameters, dryRun, ct);

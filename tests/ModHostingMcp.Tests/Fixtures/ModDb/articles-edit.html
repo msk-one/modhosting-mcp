@@ -1,0 +1,25 @@
+<html><body>
+<div id="searchbox"><span class="member"><a href="/members/testmember">TestMember</a></span></div>
+<form action="/mods/test-mod/news/test-article/edit/#articlesform" method="post" name="articlesform" enctype="multipart/form-data">
+<input type="hidden" name="formhash" value="0123456789abcdef0123456789abcdef" />
+<input type="hidden" name="platformstemp" value="1" id="articlesplatformstemp" />
+<input type="file" name="logo" maxlength="500" id="articleslogo" accept=".gif,.jpg,.jpeg,.png" />
+<select name="type" id="articlestype"><option value="1" selected="selected">News<option value="2">Feature<option value="4">Tutorial</select>
+<select name="subtype" id="articlessubtype"><option value="16">Client Side Coding<option value="17">Server Side Coding</select>
+<select name="meta" id="articlesmeta"><option value="1">Basic<option value="2">Intermediate</select>
+<input type="text" name="tags" maxlength="400" value="weather, lighting" id="articlestags" />
+<input type="text" name="nameid" maxlength="100" value="test-article" id="articlesnameid" />
+<input type="text" name="name" maxlength="100" value="Some Mod 1.4.3" id="articlesname" required="required" />
+<textarea name="summary" id="articlessummary" required="required">Join links are all https://, so they are clickable in chat. The weather presets no longer reset after a save is loaded.</textarea>
+<textarea name="description" id="articlesdescription" class="mceEditor" required="required">&lt;p&gt;Join links are all https://, so they are clickable in chat.&lt;/p&gt;
+&lt;p&gt;The weather presets no longer reset after a save is loaded.&lt;/p&gt;</textarea>
+<select name="links[]" id="articlesplatforms" size="5" multiple="multiple"><option value="Windows|platforms1" selected="selected">Windows<option value="Mac|platforms8">Mac</select>
+<select class="left select" multiple="multiple" size="14"><option value="modsoptgroup" disabled="disabled" class="optgroup">MODS<option value="Other Mod (Some Game)|mods200">Other Mod (Some Game)</select>
+<select name="links[]" class="right select" multiple="multiple" size="14"><option value="modsoptgroup" disabled="disabled" class="optgroup">MODS<option value="Some Mod (Some Game)|mods100" selected="selected">Some Mod (Some Game)</select>
+<input type="button" name="preview" value="Preview" id="articlespreview" style="display: none;" />
+<input type="submit" name="articles" value="Save News" id="articlessubmit" />
+</form>
+<script>
+$("#articleslogo").validateFile(8192, "gif|jpg|jpeg|png"); $("#articlessummary").formCounter(500, 50, "");
+</script>
+</body></html>

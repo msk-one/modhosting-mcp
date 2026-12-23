@@ -106,26 +106,10 @@ public sealed partial class ModDbAdapter
             }
 
             string? description = null;
-            if (descriptionPath is not null)
+            if (descriptionPath is not null
+                && await ReadDescriptionAsync(descriptionPath, "create_mod_page", problems, ct) is { } markdown)
             {
-                var full = Path.GetFullPath(descriptionPath);
-                var markdown = File.Exists(full) ? await File.ReadAllTextAsync(full, ct) : null;
-                if (markdown is null)
-                {
-                    problems.Add($"The description file '{full}' does not exist.");
-                }
-                else if (string.IsNullOrWhiteSpace(markdown))
-                {
-                    problems.Add($"The description file '{full}' is empty.");
-                }
-                else if (HtmlInMarkdown(full, markdown, "create_mod_page") is { } html)
-                {
-                    problems.Add(html);
-                }
-                else
-                {
-                    description = ModDbHtml.FromMarkdown(markdown);
-                }
+                description = ModDbHtml.FromMarkdown(markdown);
             }
 
             var game = await ResolveGameAsync(session, form, gameRequested, problems, ct);

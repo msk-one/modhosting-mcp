@@ -281,6 +281,17 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.Null(res.StagedKit);
     }
 
+    [Fact]
+    public async Task Publish_DryRun_RefusesALinkStartWithNoAddress()
+    {
+        var fake = new FakeModDb();
+        var request = Request() with { ChangelogMarkdown = "Join links are all https://, so they are clickable in chat, and presets no longer reset." };
+        var res = await Adapter(fake.Handler).PublishReleaseAsync(request, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("empty link", AllText(res));
+    }
+
     private static string AllText(PublishReleaseResult res) =>
         string.Join("\n", [res.Summary, res.WebUrl ?? "", .. res.PlannedSteps, .. res.Warnings]);
 
@@ -1817,5 +1828,225 @@ public sealed class ModDbWriteTests : IDisposable
         Assert.NotNull(res.StagedKit);
         Assert.Contains(res.Warnings, w => w.Contains("MODDB_FREEMAN_COOKIE", StringComparison.Ordinal));
         Assert.Empty(handler.Calls);
+    }
+
+    [Theory]
+    [InlineData("Join links are all https://, so they are clickable in chat, and the weather presets no longer reset.")]
+    [InlineData("Join links now start with **https://** and the weather presets no longer reset after a save is loaded.")]
+    public async Task Changelog_DryRun_RefusesALinkStartWithNoAddress(string text)
+    {
+        var fake = new FakeNews();
+        var res = await Adapter(fake.Handler).UpdateChangelogAsync(
+            ChangelogRequest(text) with { Release = "linked_pages" }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("https://", res.Summary);
+        Assert.Contains("empty link", res.Summary);
+        Assert.Empty(fake.Posts);
+    }
+
+    [Fact]
+    public async Task UpdatePage_DryRun_RefusesALinkStartWithNoAddress()
+    {
+        var fake = new FakeEdit();
+        var res = await UpdatePage(Adapter(fake.Handler),
+            new { mod_slug = Slug, description_path = DescriptionFile("Join links are all https://, so they are clickable.") }, dryRun: true);
+
+        Assert.False(res.Success);
+        Assert.Contains("empty link", res.Summary);
+    }
+
+    // ---- update_news_article ----
+
+    private const string ArticleSlug = "skyrim-overhaul-143-released";
+    private const string ArticleEditPath = NewsPath + "/edit";
+    private const string FixedArticle = "Join links now use https, so they are clickable in chat.\n\nThe weather presets no longer reset after a save is loaded.";
+    private const string FixedArticleSummary = "Join links now use https, so they are clickable in chat. The weather presets no longer reset after a save is loaded.";
+
+    private static string ArticleForm(Func<string, string>? tweak = null)
+    {
+        var html = Fixture("articles-edit.html")
+            .Replace("test-mod", Slug, StringComparison.Ordinal)
+            .Replace("test-article", ArticleSlug, StringComparison.Ordinal)
+            .Replace("0123456789abcdef0123456789abcdef", HashA, StringComparison.Ordinal);
+        return tweak is null ? html : tweak(html);
+    }
+
+    private static ModDbForm ParsedArticleForm(string html) =>
+        ModDbForm.Parse(html, new Uri(Base + ArticleEditPath), "articlesform")!;
+
+    private sealed class FakeArticleEdit
+    {
+        public string EditPage { get; set; } = ArticleForm();
+        public string? EditPageAfterPost { get; set; }
+        public Func<HttpResponseMessage> PostResponse { get; set; } = () => Redirect(NewsPath);
+        public List<List<Part>> Posts { get; } = [];
+        public RecordingHttpHandler Handler { get; }
+
+        public FakeArticleEdit()
+        {
+            Handler = new RecordingHttpHandler(req =>
+            {
+                Assert.Equal("mock.moddb.test", req.RequestUri!.Host);
+                switch (req.Method.Method, req.RequestUri.AbsolutePath.TrimEnd('/'))
+                {
+                    case ("GET", ""):
+                        return Html(HomeSignedIn);
+                    case ("GET", ArticleEditPath):
+                        return Html(Posts.Count > 0 && EditPageAfterPost is not null ? EditPageAfterPost : EditPage);
+                    case ("POST", ArticleEditPath):
+                        Posts.Add(Parts(req));
+                        return PostResponse();
+                    case ("GET", NewsPath):
+                        return Html(NewsDonePage);
+                    default:
+                        throw new InvalidOperationException($"Unexpected request {req.Method} {req.RequestUri}");
+                }
+            });
+        }
+    }
+
+    private static Task<SiteActionResult> UpdateArticle(ModDbAdapter adapter, object parameters, bool dryRun) =>
+        adapter.ExecuteActionAsync("update_news_article", JsonSerializer.SerializeToElement(parameters), dryRun);
+
+    private object ArticleArgs(string? sha = null, string markdown = FixedArticle, string? summary = null) => new
+    {
+        mod_slug = Slug, article_slug = ArticleSlug, description_path = DescriptionFile(markdown), summary, expected_form_sha256 = sha
+    };
+
+    private static List<string?> ChangedFields(SiteActionResult res) =>
+        res.Data!.Value.GetProperty("changes").EnumerateArray().Select(c => c.GetProperty("field").GetString()).ToList();
+
+    [Fact]
+    public async Task UpdateArticle_DryRun_ShowsTheChangedLineAndRefreshesTheGeneratedSummary()
+    {
+        var fake = new FakeArticleEdit();
+        var res = await UpdateArticle(Adapter(fake.Handler), ArticleArgs(), dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Empty(fake.Posts);
+        Assert.Equal(ParsedArticleForm(ArticleForm()).Fingerprint(), FormSha(res));
+        Assert.Equal(["description", "summary"], ChangedFields(res));
+        var diff = res.Data!.Value.GetProperty("description_diff");
+        Assert.Equal(1, diff.GetProperty("lines_removed").GetInt32());
+        Assert.Equal(1, diff.GetProperty("lines_added").GetInt32());
+        Assert.Equal(FixedArticleSummary, res.Data!.Value.GetProperty("changes")[1].GetProperty("after").GetString());
+        Assert.Contains("Some Mod 1.4.3", res.Summary);
+    }
+
+    [Fact]
+    public async Task UpdateArticle_DryRun_KeepsASummaryWrittenByHand()
+    {
+        var fake = new FakeArticleEdit
+        {
+            EditPage = ArticleForm(h => h.Replace(">Join links are all https://, so they are clickable in chat. The", ">A short note written by hand on the website. The", StringComparison.Ordinal))
+        };
+        var res = await UpdateArticle(Adapter(fake.Handler), ArticleArgs(), dryRun: true);
+
+        Assert.True(res.Success, res.Summary);
+        Assert.Equal(["description"], ChangedFields(res));
+    }
+
+    [Fact]
+    public async Task UpdateArticle_DryRun_RefusesALinkStartWithNoAddress()
+    {
+        var fake = new FakeArticleEdit();
+        var inText = await UpdateArticle(Adapter(fake.Handler), ArticleArgs(markdown: "Join links are all https://, so they work."), dryRun: true);
+        Assert.False(inText.Success);
+        Assert.Contains("empty link", inText.Summary);
+
+        var inSummary = await UpdateArticle(Adapter(fake.Handler),
+            ArticleArgs(summary: "Join links are all https://, so they are clickable in every chat app."), dryRun: true);
+        Assert.False(inSummary.Success);
+        Assert.Contains("summary", inSummary.Summary);
+        Assert.Contains("empty link", inSummary.Summary);
+    }
+
+    [Fact]
+    public async Task UpdateArticle_Live_SendsEveryOtherFieldBackAndKeepsTheModLink()
+    {
+        var fake = new FakeArticleEdit();
+        var form = ParsedArticleForm(ArticleForm());
+        var res = await UpdateArticle(Adapter(fake.Handler), ArticleArgs(form.Fingerprint()), dryRun: false);
+
+        Assert.True(res.Success, res.Summary);
+        var post = Assert.Single(fake.Posts);
+        var want = form.RoundTripValues()
+            .Select(p => p.Key switch
+            {
+                "description" => (p.Key, ModDbHtml.FromMarkdown(FixedArticle)),
+                "summary" => (p.Key, FixedArticleSummary),
+                _ => (p.Key, p.Value)
+            })
+            .ToList();
+        Assert.Equal(want, post.Select(p => (p.Name, p.Value!)).ToList());
+        Assert.Equal(["Windows|platforms1", "Some Mod (Some Game)|mods100"], post.Where(p => p.Name == "links[]").Select(p => p.Value).ToList());
+        Assert.Equal(ArticleSlug, Value(post, "nameid"));
+        Assert.Equal("Save News", Value(post, "articles"));
+        Assert.DoesNotContain(post, p => p.Name is "logo" or "preview" || p.FileName is not null);
+        Assert.Contains($"{Base}{NewsPath}", res.Summary);
+    }
+
+    [Fact]
+    public async Task UpdateArticle_Live_RequiresFingerprint()
+    {
+        var fake = new FakeArticleEdit();
+        var res = await UpdateArticle(Adapter(fake.Handler), ArticleArgs(), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("expected_form_sha256", res.Summary);
+        Assert.Empty(fake.Handler.Calls);
+    }
+
+    [Fact]
+    public async Task UpdateArticle_Live_StopsWhenTheArticleChanged()
+    {
+        var older = ParsedArticleForm(ArticleForm(h => h.Replace("weather, lighting", "weather", StringComparison.Ordinal))).Fingerprint();
+        var fake = new FakeArticleEdit();
+        var res = await UpdateArticle(Adapter(fake.Handler), ArticleArgs(older), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains("changed", res.Summary);
+        Assert.Empty(fake.Posts);
+    }
+
+    [Theory]
+    [InlineData("name=\"nameid\"", "name=\"renamed\"", "nameid")]
+    [InlineData("name=\"platformstemp\"", "name=\"renamed\"", "platformstemp")]
+    [InlineData("|mods100\" selected=\"selected\"", "|mods100\"", "linked to a mod")]
+    public async Task UpdateArticle_RefusesWhenAFieldOrTheModLinkIsMissing(string from, string to, string said)
+    {
+        var fake = new FakeArticleEdit { EditPage = ArticleForm(h => h.Replace(from, to, StringComparison.Ordinal)) };
+        var res = await UpdateArticle(Adapter(fake.Handler), ArticleArgs(ParsedArticleForm(fake.EditPage).Fingerprint()), dryRun: false);
+
+        Assert.False(res.Success);
+        Assert.Contains(said, res.Summary);
+        Assert.Contains("Nothing was sent", res.Summary);
+        Assert.Empty(fake.Posts);
+    }
+
+    [Fact]
+    public async Task UpdateArticle_Live_UnrecognizedAnswer_ReadsTheFormBack()
+    {
+        var sha = ParsedArticleForm(ArticleForm()).Fingerprint();
+        var saved = ArticleForm(h => h.Replace("are all https://, so", "now use https, so", StringComparison.Ordinal));
+        var fake = new FakeArticleEdit { PostResponse = () => Html("<html><body>Saved?</body></html>"), EditPageAfterPost = saved };
+        var res = await UpdateArticle(Adapter(fake.Handler), ArticleArgs(sha), dryRun: false);
+        Assert.True(res.Success, res.Summary);
+        Assert.Contains(res.Warnings, w => w.Contains("read back", StringComparison.Ordinal));
+
+        var lost = new FakeArticleEdit { PostResponse = () => Html("<html><body>Saved?</body></html>") };
+        var unsure = await UpdateArticle(Adapter(lost.Handler), ArticleArgs(sha), dryRun: false);
+        Assert.False(unsure.Success);
+        AssertAsksToCheck(unsure.Summary, $"{Base}{NewsPath}");
+    }
+
+    [Fact]
+    public async Task UpdateArticle_NothingToUpdate_IsRejected()
+    {
+        var fake = new FakeArticleEdit();
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            UpdateArticle(Adapter(fake.Handler), new { mod_slug = Slug, article_slug = ArticleSlug }, dryRun: true));
+        Assert.Empty(fake.Handler.Calls);
     }
 }
